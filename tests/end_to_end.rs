@@ -290,13 +290,12 @@ impl World {
 
     /// The newest private link emailed to `email`.
     async fn link(&self, email: &str) -> String {
-        let outbox = self.db.collection::<demo_common::Email>("outbox");
+        let outbox = self.db.collection::<demo_common::mongodb::bson::Document>("consent_registry_outbox");
         let mut found = outbox.find(demo_common::mongodb::bson::doc! { "to": email }).await.unwrap();
         let mut link = None;
         while found.advance().await.unwrap() {
             let mail = found.deserialize_current().unwrap();
-            assert_eq!(mail.delivery, "outbox-only");
-            link = Some(mail.link);
+            link = Some(mail.get_str("link").unwrap().to_string());
         }
         link.unwrap_or_else(|| panic!("no email to {email}")).strip_prefix(&self.url).unwrap().to_string()
     }
@@ -566,6 +565,22 @@ async fn a_request_is_its_senders_and_a_link_is_its_receivers() {
     world.enroll(&sam, "sam-new@example.com").await;
     sender.sign(&format!("{request}/withdraw"), &sam, None).await.unwrap();
     assert!(world.record(id).await.values().all(|s| s == "withdrawn"));
+
+    // The key a CA certifies is the one that signs records
+    let did: Value = world.http.get(format!("{}/.well-known/did.json", world.url)).send().await.unwrap().json().await.unwrap();
+    let record: Value = world.http.get(format!("{}/m/{id}", world.url)).header("accept", "application/json").send().await.unwrap().json().await.unwrap();
+    let host = world.url.strip_prefix("http://").unwrap().replace(':', "%3A");
+    assert_eq!(did["id"], format!("did:web:{host}"));
+    assert!(record.to_string().contains(did["verificationMethod"][0]["publicKeyMultibase"].as_str().unwrap()));
+
+    // One visitor can't go on forever, whatever they say their address is; others aren't held up
+    let press = |from: String| world.http.post(format!("{}/sign-out", world.url)).header("x-forwarded-for", from).send();
+    let mut last = 0;
+    for n in 0..61 {
+        last = press(format!("198.51.100.{n}, 203.0.113.9")).await.unwrap().status().as_u16();
+    }
+    assert_eq!(last, 429);
+    assert_eq!(press("203.0.113.10".into()).await.unwrap().status(), 200);
 
     // Another site can't make someone's browser do things here
     let forged = sender.http.post(format!("{}/sign-out", world.url)).header("sec-fetch-site", "cross-site").send().await.unwrap();

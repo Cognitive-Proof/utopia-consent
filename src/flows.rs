@@ -12,6 +12,7 @@ use cawg_consent_test::{
 use serde_json::{json, Value};
 
 use crate::{
+    limits::EMAILS_A_DAY,
     exchange::{with_link, with_wallet, Done},
     mdoc,
     model::{hash, random_id, Given, Media, Sender, Signed, State, With},
@@ -117,12 +118,30 @@ pub async fn send(app: &Shared, media: &Media) -> Result<Value> {
     .await
 }
 
+/// Emails someone their link. If it can't be sent, the sender sees that on their page, and can send another.
 pub async fn invite(app: &Shared, media: &Media, email: &str, token: &str) -> Result<()> {
     let body = format!(
         "Someone who calls themselves {} asks for your consent about the file {}: “{}” See the file and decide at the link below. It is only for you.",
         media.sender.name, media.file_name, media.contract.statement
     );
-    app.mailer.send(email, "You are asked for your consent", &body, &format!("{}/c/{token}", app.config.url)).await
+    let at = now();
+    let unsent = if !app.store.count("emails", &media.sender.did, &at[..10], EMAILS_A_DAY).await? {
+        "you have sent as many emails as one day allows; try again tomorrow"
+    } else if let Err(error) = app.mailer.send(email, "You are asked for your consent", &body, &format!("{}/c/{token}", app.config.url)).await {
+        tracing::error!("could not email a receiver: {error:#}");
+        "check the address, or try again later"
+    } else {
+        return Ok(());
+    };
+    let hash = hash(token);
+    let note = |media: &mut Media| {
+        if let Some(r) = media.receivers.iter_mut().find(|r| r.token_hash == hash) {
+            r.unsent = Some(unsent.into());
+        }
+        Ok(())
+    };
+    app.store.update(&media.id, &at, note).await?;
+    Ok(())
 }
 
 async fn tell_sender(app: &Shared, media: &Media, subject: &str, body: &str) {

@@ -59,9 +59,18 @@ Settings are environment variables, or lines in `.env` here:
 | `CARD_ISSUERS`, `CARD_TYPE` | whose identity cards are accepted; Utopia's Citizen Card if not set |
 | `MDOC_ISSUER_CA`, `MDOC_TYPE`, `MDOC_NAMESPACE` | the mobile documents accepted; without `MDOC_ISSUER_CA`, none |
 | `MONGODB_URI`, `MONGODB_DB` | the database |
-| `RESEND_API_KEY`, `EMAIL_FROM` | to send email; without a key, emails only appear at `/outbox` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | to send email. Without a key, emails are only shown at `/outbox`, and the registry won't start at an `https` address |
+| `PKI_CAWG_ROOT_PEM`, `PKI_C2PA_ROOT_PEM`, `PKI_CLAIM_SIGNER_KEY`, `PKI_CLAIM_SIGNER_CHAIN_PEM`, `PKI_CONSENT_REGISTRY_KEY`, `PKI_CONSENT_REGISTRY_CHAIN_PEM` | keys and certificates, in place of the files in `pki` |
 | `GCS_BUCKET` | where photos are kept; without it, a local folder |
 | `APP_ROOT` | the folder with `contracts`, `schemas`, `contexts` and `pki`; the consent-a-tron checkout if not set |
+
+## Limits
+
+A visitor can press 60 buttons in ten minutes, by the address at the end of `X-Forwarded-For`; without that header, as in a local run, there is no limit. A sender can make 30 requests and send 60 emails a day.
+
+## Host it
+
+The scripts for Utopia World are in the utopia-world repository, `deploy/consent`. The registry publishes the key it signs with at `/.well-known/did.json`, so that a certificate authority can check it.
 
 ## Test it
 
@@ -72,7 +81,8 @@ Settings are environment variables, or lines in `.env` here:
 - **Certificates:** today's contain an email address, which becomes public in the file.
 - **Mobile documents:** their issuer must allow the registry's two transaction types (consent and withdrawal). The registry keeps the result of its check, not the document's signed answer.
 - **Identity cards:** it doesn't check whether one was revoked.
-- **One instance:** sign-ins and QR codes are in memory. The number of open codes is limited for everyone together, so put a rate limit per visitor in front of it.
+- **One instance:** sign-ins, QR codes and the count of what each visitor does are in memory.
+- **Deleting:** a request and its photo can't be deleted yet.
 - **JPEG only.**
 
 ## License
