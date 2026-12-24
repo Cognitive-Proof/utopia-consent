@@ -1029,44 +1029,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "consent-registry"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "c2pa",
- "c2pa_cbor",
- "c2pa_raw_crypto",
- "cawg-consent-test",
- "chrono",
- "ciborium",
- "coset",
- "demo-common",
- "ed25519-dalek 2.2.0",
- "image",
- "owt-agent",
- "owt-didcomm",
- "owt-holder",
- "owt-issuer",
- "owt-vc",
- "owt-verifier",
- "qrcode",
- "rand 0.8.8",
- "rcgen",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "serde_json_canonicalizer",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "console_log"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6925,6 +6887,44 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "utopia-consent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "c2pa",
+ "c2pa_cbor",
+ "c2pa_raw_crypto",
+ "cawg-consent-test",
+ "chrono",
+ "ciborium",
+ "coset",
+ "demo-common",
+ "ed25519-dalek 2.2.0",
+ "image",
+ "owt-agent",
+ "owt-didcomm",
+ "owt-holder",
+ "owt-issuer",
+ "owt-vc",
+ "owt-verifier",
+ "qrcode",
+ "rand 0.8.8",
+ "rcgen",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "uuid"

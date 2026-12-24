@@ -1,5 +1,5 @@
 //! The registry with real wallets: people with CAWG certificates (from ca-example-cawg), an identity card (issued by
-//! Utopia World's own kit) and a mobile document. Run it with scripts/test-registry.sh, which starts what it needs;
+//! Utopia World's own kit) and a mobile document. Run it with scripts/test.sh, which starts what it needs;
 //! without `CA_EXAMPLE_BIN` and `MONGODB_URI` these tests are skipped.
 
 use std::{
@@ -14,7 +14,7 @@ use cawg_consent_test::{
     verify::{verify_asset, Inputs, Report},
     verify_proofs,
 };
-use consent_registry::{Config, MdocConfig};
+use utopia_consent::{Config, MdocConfig};
 use owt_didcomm::P256KeyPair;
 use owt_holder::{oid4vp::TrustUse, Agent, AgentConfig, EnrollmentState, Hosts, SignoffState};
 use owt_vc::{transaction::*, x509::Certificate};
@@ -25,16 +25,17 @@ use tokio::{
     process::{Child, Command},
 };
 
-const PHOTO: &[u8] = include_bytes!("../../../fixtures/sample.jpg");
+const PHOTO: &[u8] = include_bytes!("files/photo.jpg");
 const MDL: &str = "org.iso.18013.5.1.mDL";
 const NS: &str = "org.iso.18013.5.1";
 const RECORDS: &str = "https://registry.example";
 
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// Has the contracts, schemas and contexts.
+fn consent_a_tron() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../consent-a-tron")
 }
 fn wallet_repo() -> PathBuf {
-    repo().join("../Open_Wallet_Tauri")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../Open_Wallet_Tauri")
 }
 
 struct World {
@@ -81,7 +82,7 @@ fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     for dir in ["contracts", "schemas", "contexts"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
-        for file in std::fs::read_dir(repo().join(dir)).unwrap().flatten() {
+        for file in std::fs::read_dir(consent_a_tron().join(dir)).unwrap().flatten() {
             std::fs::copy(file.path(), root.path().join(dir).join(file.file_name())).unwrap();
         }
     }
@@ -163,7 +164,7 @@ impl World {
     /// None: what the tests need isn't there.
     async fn new() -> Option<Self> {
         let (Ok(bin), Ok(mongo)) = (std::env::var("CA_EXAMPLE_BIN"), std::env::var("MONGODB_URI")) else {
-            eprintln!("SKIPPED: run scripts/test-registry.sh");
+            eprintln!("SKIPPED: run scripts/test.sh");
             return None;
         };
         // These would send real emails, or write to a real bucket
@@ -205,7 +206,7 @@ impl World {
             mdoc: Some(MdocConfig { doc_type: MDL.into(), namespace: NS.into(), issuers: vec![Certificate::parse(&mdoc_file("ca.pem")).unwrap()] }),
             hosts: hosts.clone(),
         };
-        let app = consent_registry::app(config, &db).unwrap();
+        let app = utopia_consent::app(config, &db).unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Some(Self { root, url, ca, ca_root, hosts, cards, mdocs, db, http, _ca: ca_process })
     }
@@ -304,7 +305,7 @@ impl World {
     async fn verify(&self, file: Vec<u8>) -> Report {
         let card_url = self.cards.ready["url"].as_str().unwrap();
         let did_document: Value = self.http.get(format!("{card_url}/.well-known/did.json")).send().await.unwrap().json().await.unwrap();
-        let context = serde_json::from_str(include_str!("../../../contexts/CitizenCard-v1.jsonld")).unwrap();
+        let context = serde_json::from_str(include_str!("../../consent-a-tron/contexts/CitizenCard-v1.jsonld")).unwrap();
         let contexts = HashMap::from([("https://citizens.utopia-world.dev/contexts/CitizenCard/v1.jsonld".to_string(), context)]);
         let root = self.root.path().to_path_buf();
         let inputs = Inputs { card_issuers: vec![CardIssuer { did_document, contexts }], ..Default::default() };

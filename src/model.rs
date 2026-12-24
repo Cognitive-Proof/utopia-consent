@@ -370,7 +370,7 @@ mod tests {
     const NOW: &str = "2026-12-24T00:00:00Z";
 
     fn new(contract: &str, terms: Value, emails: &[&str]) -> Result<Media> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../consent-a-tron");
         Media::new(
             New {
                 sender: Sender { did: "did:key:z6MkSender".into(), name: "Sam".into(), vouched_by: "Root".into() },

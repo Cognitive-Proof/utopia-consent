@@ -1,21 +1,19 @@
 [package]
-name = "consent-registry"
+name = "utopia-consent"
 version = "0.1.0"
 edition = "2021"
 publish = false
 description = "A consent registry: people sign W3C consent credentials for a file, which go into it, and can be withdrawn here"
-license = "Apache-2.0 OR MIT"
+license = "Apache-2.0"
 
-# Its own workspace: see `exclude` in the root Cargo.toml.
-[workspace]
-
+# The checkouts these are in belong beside this one: see README.md.
 [dependencies]
-cawg-consent-test = { path = "../.." }
-demo-common = { path = "../demo-common" }
-owt-agent = { path = "../../../Open_Wallet_Tauri/crates/owt-agent" }
-owt-didcomm = { path = "../../../Open_Wallet_Tauri/crates/owt-didcomm" }
-owt-vc = { path = "../../../Open_Wallet_Tauri/crates/owt-vc" }
-owt-verifier = { path = "../../../Open_Wallet_Tauri/crates/owt-verifier" }
+cawg-consent-test = { path = "../consent-a-tron" }
+demo-common = { path = "../consent-a-tron/crates/demo-common" }
+owt-agent = { path = "../Open_Wallet_Tauri/crates/owt-agent" }
+owt-didcomm = { path = "../Open_Wallet_Tauri/crates/owt-didcomm" }
+owt-vc = { path = "../Open_Wallet_Tauri/crates/owt-vc" }
+owt-verifier = { path = "../Open_Wallet_Tauri/crates/owt-verifier" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
@@ -39,8 +37,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-owt-holder = { path = "../../../Open_Wallet_Tauri/crates/owt-holder" }
-owt-issuer = { path = "../../../Open_Wallet_Tauri/crates/owt-issuer" }
+owt-holder = { path = "../Open_Wallet_Tauri/crates/owt-holder" }
+owt-issuer = { path = "../Open_Wallet_Tauri/crates/owt-issuer" }
 rcgen = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "cookies"] }
 tempfile = "3"
