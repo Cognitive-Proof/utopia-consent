@@ -4,7 +4,7 @@ const LOCAL_PORT: u16 = 4006;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,c2pa=warn".into())).init();
     let root = demo_common::app_root()?;
     // Not consent-a-tron's own: its demo sites have other settings
     demo_common::load_dotenv(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
