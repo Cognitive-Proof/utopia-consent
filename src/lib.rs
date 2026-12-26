@@ -180,16 +180,19 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
         peer_method: PeerMethod::Peer2,
         ..AgentConfig::service(&format!("{}/didcomm", config.url))
     })?;
-    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME)?;
     let mailer = mail::Mailer::from_env(db);
     if config.url.starts_with("https://") && !mailer.is_real() {
         return Err(anyhow!("RESEND_API_KEY is not set, so nobody would get their link"));
     }
     // The certificate comes after the key: a CA finds the key in our DID document
-    let did_document = match pki(&config.root, "consent-registry.key") {
-        Ok(key) => Some(did_document(&config.url, &load_ed25519_pem(&key).context("consent-registry.key")?)),
-        Err(_) => None,
-    };
+    let own_key = pki(&config.root, "consent-registry.key").ok().map(|key| load_ed25519_pem(&key).context("consent-registry.key")).transpose()?;
+    let did_document = own_key.as_ref().map(|key| did_document(&config.url, key));
+    let own_did = own_key.zip(did_document.as_ref()).map(|(key, document)| signoff::OwnDid {
+        did: document["id"].as_str().unwrap_or_default().into(),
+        kid: document["assertionMethod"][0].as_str().unwrap_or_default().into(),
+        key,
+    });
+    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME, own_did)?;
     // Only mobile documents and signed records need these, so the rest works without
     let own = match (pki(&config.root, "consent-registry.key"), pki(&config.root, "consent-registry.chain.pem")) {
         (Ok(key), Ok(chain_pem)) => Some(Own { key: load_ed25519_pem(&key).context("consent-registry.key")?, chain_pem }),

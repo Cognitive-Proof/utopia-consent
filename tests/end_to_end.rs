@@ -16,7 +16,7 @@ use cawg_consent_test::{
 };
 use utopia_consent::{Config, MdocConfig};
 use owt_didcomm::P256KeyPair;
-use owt_holder::{oid4vp::TrustUse, Agent, AgentConfig, EnrollmentState, Hosts, SignoffState};
+use owt_holder::{oid4vp::TrustUse, Agent, AgentConfig, EnrollmentState, Hosts, RequesterCheck, SignoffState};
 use owt_vc::{transaction::*, x509::Certificate};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
 use serde_json::{json, Value};
@@ -191,12 +191,14 @@ impl World {
 
         let cards = Program::cards(&mongo).await;
         let card_url = cards.ready["url"].as_str().unwrap();
-        let hosts = Hosts::parse(&format!("citizens.utopia-world.dev={card_url}")).unwrap();
         let mdocs = mdoc_issuer().await;
 
         let name = format!("consent_registry_test_{}", &cawg_consent_test::uuid_v4()[..8]);
         let db = demo_common::mongodb::Client::with_uri_str(&mongo).await.unwrap().database(&name);
         let (listener, url) = listener().await;
+        // The registry's own did:web is on this machine too
+        let registry = url.trim_start_matches("http://");
+        let hosts = Hosts::parse(&format!("citizens.utopia-world.dev={card_url},{registry}={url}")).unwrap();
         let config = Config {
             root: root.path().into(),
             url: url.clone(),
@@ -385,6 +387,8 @@ impl Browser {
         let signoff = wallet.accept_signoff_invitation(&link).await.unwrap().id;
         let asked = wait("the request", async || Some(wallet.signoff(&signoff).unwrap()).filter(|s| s.state != SignoffState::Connecting)).await;
         assert_eq!(asked.state, SignoffState::RequestReceived, "{:?}", asked.error);
+        let host = self.url.trim_start_matches("http://").to_string();
+        assert_eq!(asked.requester, Some(RequesterCheck::Verified { host }), "the registry proves who it is");
         match card {
             Some(card) => {
                 assert!(wallet.signoff_cards(&signoff).unwrap().iter().any(|c| c.id == card), "the card fits");

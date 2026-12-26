@@ -18,7 +18,7 @@ use cawg_consent_test::{
     identity::{card_identity, check_signer, CardIssuer, Signer},
     now, resolve_did_key, unsecured, verify_proofs,
 };
-use ed25519_dalek::{Signature, Verifier as _};
+use ed25519_dalek::{Signature, SigningKey, Verifier as _};
 use owt_agent::{Agent, AgentEvent, Inbound, Outcome, Protocol};
 use owt_didcomm::{
     message::{now_seconds, Attachment},
@@ -100,6 +100,15 @@ pub struct Requester {
     root_sha256: String,
     root_pem: String,
     name: String,
+    own: Option<OwnDid>,
+}
+
+/// Our did:web, which our requests are from, and the key in its document that proves it.
+#[derive(Clone)]
+pub struct OwnDid {
+    pub did: String,
+    pub kid: String,
+    pub key: SigningKey,
 }
 
 /// An invitation nobody has taken yet.
@@ -145,13 +154,14 @@ pub struct Answer {
 }
 
 impl Requester {
-    pub fn new(agent: Agent, root_pem: String, name: &str) -> Result<Self> {
+    /// Without `own` (no key yet) wallets can't tell who asks, and say so.
+    pub fn new(agent: Agent, root_pem: String, name: &str, own: Option<OwnDid>) -> Result<Self> {
         let root = cawg_consent_test::pem_chain_to_der(&root_pem)?.remove(0);
         use sha2::Digest;
         let root_sha256 = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(root));
         let inboxes = Inboxes::default();
         agent.register(Arc::new(inboxes.clone()));
-        Ok(Self { agent, inboxes, root_sha256, root_pem, name: name.into() })
+        Ok(Self { agent, inboxes, root_sha256, root_pem, name: name.into(), own })
     }
 
     pub async fn invite(&self, goal: &str) -> Result<Invited> {
@@ -245,6 +255,9 @@ impl Conversation {
             "challenge": challenge,
             "x509": { "accepted_roots": [self.requester.root_sha256], "alg": ["Ed25519"] },
         });
+        if let Some(own) = &self.requester.own {
+            body["requester_did"] = json!(own.did);
+        }
         if let Some(key) = &ask.signer_key {
             body["signer_key"] = json!(key);
         }
@@ -266,6 +279,12 @@ impl Conversation {
             request = request.attach(Attachment::json(credential_attachment(n), credential.clone()).media_type("application/vc"));
         }
         request.body = body;
+        if let Some(own) = &self.requester.own {
+            let connection = self.requester.agent.connection(&self.connection_id).await?;
+            request.from = Some(connection.our_did);
+            request.to = Some(vec![connection.their_did]);
+            request = crate::proof::attach_requester(request, &own.kid, &own.key)?;
+        }
         self.thread = Some(request.id.clone());
         self.send(request).await?;
         let consent = self.next("consent", ANSWER_TIME).await?;
