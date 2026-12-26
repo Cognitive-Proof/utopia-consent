@@ -7,6 +7,8 @@
 
 mod exchange;
 mod flows;
+mod limits;
+mod mail;
 mod mdoc;
 mod model;
 mod pages;
@@ -24,9 +26,9 @@ use std::{
 use anyhow::{anyhow, Context as _, Result};
 use axum::Router;
 use cawg_consent_test::{identity::CardIssuer, load_ed25519_pem, pki};
-use demo_common::{mongodb::Database, Blobs, Mailer};
+use demo_common::{mongodb::Database, Blobs};
 use owt_agent::{Agent, AgentConfig, Hosts, PeerMethod};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use exchange::Exchange;
 use model::{Sender, Store};
@@ -85,7 +87,10 @@ pub(crate) struct App {
     pub config: Config,
     pub store: Store,
     pub blobs: Blobs,
-    pub mailer: Mailer,
+    pub mailer: mail::Mailer,
+    pub visitors: limits::Visitors,
+    /// Our did:web, once we have a key.
+    pub did_document: Option<Value>,
     pub requester: signoff::Requester,
     pub agent: Agent,
     pub own: Option<Own>,
@@ -152,6 +157,20 @@ impl App {
     }
 }
 
+/// `did:web` for our host, with the key we sign with.
+fn did_document(url: &str, key: &ed25519_dalek::SigningKey) -> Value {
+    let host = url.split_once("://").map_or(url, |(_, host)| host).replace(':', "%3A");
+    let (did, did_key) = (format!("did:web:{host}"), cawg_consent_test::did_key(&key.verifying_key()));
+    let method = format!("{did}#key-1");
+    json!({
+        "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/multikey/v1"],
+        "id": did,
+        "alsoKnownAs": [did_key],
+        "verificationMethod": [{ "id": method, "type": "Multikey", "controller": did, "publicKeyMultibase": did_key.trim_start_matches("did:key:") }],
+        "assertionMethod": [method],
+    })
+}
+
 /// The whole site.
 pub fn app(config: Config, db: &Database) -> Result<Router> {
     let agent = Agent::new(AgentConfig {
@@ -161,15 +180,27 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
         peer_method: PeerMethod::Peer2,
         ..AgentConfig::service(&format!("{}/didcomm", config.url))
     })?;
-    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME)?;
-    // Only mobile documents need these, so the rest works without
+    let mailer = mail::Mailer::from_env(db);
+    if config.url.starts_with("https://") && !mailer.is_real() {
+        return Err(anyhow!("RESEND_API_KEY is not set, so nobody would get their link"));
+    }
+    // The certificate comes after the key: a CA finds the key in our DID document
+    let own_key = pki(&config.root, "consent-registry.key").ok().map(|key| load_ed25519_pem(&key).context("consent-registry.key")).transpose()?;
+    let did_document = own_key.as_ref().map(|key| did_document(&config.url, key));
+    let own_did = own_key.zip(did_document.as_ref()).map(|(key, document)| signoff::OwnDid {
+        did: document["id"].as_str().unwrap_or_default().into(),
+        kid: document["assertionMethod"][0].as_str().unwrap_or_default().into(),
+        key,
+    });
+    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME, own_did)?;
+    // Only mobile documents and signed records need these, so the rest works without
     let own = match (pki(&config.root, "consent-registry.key"), pki(&config.root, "consent-registry.chain.pem")) {
         (Ok(key), Ok(chain_pem)) => Some(Own { key: load_ed25519_pem(&key).context("consent-registry.key")?, chain_pem }),
         _ => None,
     };
     let mdoc = match (&config.mdoc, &own) {
         (Some(mdoc), Some(_)) => Some(mdoc::Mdocs::new(&agent, mdoc.clone(), &config.url)?),
-        (Some(_), None) => return Err(anyhow!("mobile documents need the registry's own certificate: run scripts/make-registry-cert.sh")),
+        (Some(_), None) => return Err(anyhow!("mobile documents need the registry's own certificate: run scripts/make-cert.sh")),
         _ => None,
     };
     let openid = mdoc.as_ref().map(|m| m.router());
@@ -177,7 +208,9 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
     let app = Arc::new(App {
         store: Store::new(db),
         blobs: Blobs::from_env(&config.root)?,
-        mailer: Mailer::new("consent-registry", db),
+        mailer,
+        visitors: Default::default(),
+        did_document,
         config,
         requester,
         agent,

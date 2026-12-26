@@ -1,16 +1,18 @@
 //! The did:key signature that CAWG Sign-off's `consent` carries in its `proof` attachment: it covers the message's
 //! addressing, body and other attachments, so the certificate's key is bound to this conversation.
-//! (As in did-com-o-tron's `didcomm_agent::proof`.)
+//! (As in did-com-o-tron's `didcomm_agent::proof`.) Our `request` carries one too, `requester-proof`, by the key in our
+//! did:web document: it shows the wallet who asks.
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine as _};
 use cawg_consent_test::{did_of_vm, resolve_did_key};
-use ed25519_dalek::{Signature, Verifier as _};
-use owt_didcomm::Message;
+use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _};
+use owt_didcomm::{message::Attachment, Message};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 const ATTACHMENT_ID: &str = "proof";
+const REQUESTER_ATTACHMENT_ID: &str = "requester-proof";
 const STATEMENT_TYPE: &str = "https://cawg.io/protocols/cawg-signoff/1.0/proof";
 
 /// The did:key that signed `message`.
@@ -19,7 +21,7 @@ pub fn signer(message: &Message) -> Result<String> {
     let (Some(claimed), Some(jws)) = (proof.data.get("json"), proof.data.get("jws").and_then(Value::as_str)) else {
         bail!("the proof needs `json` and `jws`");
     };
-    if *claimed != statement(message)? {
+    if *claimed != statement(message, ATTACHMENT_ID)? {
         bail!("the proof doesn't match this message");
     }
     let (header, rest) = jws.split_once('.').ok_or_else(|| anyhow!("malformed JWS"))?;
@@ -35,9 +37,24 @@ pub fn signer(message: &Message) -> Result<String> {
     Ok(did_of_vm(kid).to_string())
 }
 
-fn statement(message: &Message) -> Result<Value> {
+/// Signs our request with `key`, which our did:web document lists as `kid` under `assertionMethod`. Everything else in the
+/// message must be final, with `from` and `to` as they are sent.
+pub fn attach_requester(message: Message, kid: &str, key: &SigningKey) -> Result<Message> {
+    if message.from.is_none() || message.to.is_none() {
+        bail!("the request is not addressed yet");
+    }
+    let statement = statement(&message, REQUESTER_ATTACHMENT_ID)?;
+    let header = B64URL.encode(jcs(&json!({ "alg": "EdDSA", "kid": kid }))?);
+    let signature = key.sign(format!("{header}.{}", B64URL.encode(jcs(&statement)?)).as_bytes());
+    let mut proof = Attachment::json(REQUESTER_ATTACHMENT_ID, statement);
+    proof.data["jws"] = json!(format!("{header}..{}", B64URL.encode(signature.to_bytes())));
+    Ok(message.attach(proof))
+}
+
+/// What a proof signs: all of `message` but the proof, the attachment `proof_id`.
+fn statement(message: &Message, proof_id: &str) -> Result<Value> {
     let mut attachments = Map::new();
-    for (n, a) in message.attachments.iter().flatten().filter(|a| a.id.as_deref() != Some(ATTACHMENT_ID)).enumerate() {
+    for (n, a) in message.attachments.iter().flatten().filter(|a| a.id.as_deref() != Some(proof_id)).enumerate() {
         let id = a.id.clone().unwrap_or_else(|| format!("#{n}"));
         // Else the proof would cover only one of them
         if attachments.insert(id, json!(digest(&a.data)?)).is_some() {

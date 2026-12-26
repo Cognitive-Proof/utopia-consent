@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::{
     exchange::Progress,
     flows::{self, Whose},
+    limits::{visitor, REQUESTS_A_DAY},
     model::{check_email, random_id, Given, Media, New, Receiver, Sender, State, With, MAX_RECEIVERS},
     Shared, NAME,
 };
@@ -51,19 +52,24 @@ pub fn router(app: Shared) -> Router {
         .route("/p/{id}", get(person))
         .route("/invitation", get(invitation))
         .route("/exchanges/{id}", get(exchange))
+        .route("/.well-known/did.json", get(did_document))
         .route("/outbox", get(outbox))
         .route("/static/style.css", get(demo_common::style_css))
         .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], APP_JS) }))
         .fallback(|| async { Oops::missing() })
-        .layer(middleware::from_fn(guard))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
 
 /// Keeps other sites from posting for someone, and pages with secret links from leaking.
-async fn guard(request: Request, next: Next) -> Response {
+async fn guard(Shown(app): Shown<Shared>, request: Request, next: Next) -> Response {
     let site = request.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok());
     if request.method() == Method::POST && !matches!(site, None | Some("same-origin" | "none")) {
         return Oops(StatusCode::FORBIDDEN, "this must be done on the registry's own page".into()).into_response();
+    }
+    let from = request.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(visitor);
+    if request.method() == Method::POST && from.is_some_and(|v| !app.visitors.allow(&v)) {
+        return Oops(StatusCode::TOO_MANY_REQUESTS, "That was a lot at once. Try again in ten minutes.".into()).into_response();
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -311,6 +317,9 @@ async fn create(Shown(app): Shown<Shared>, headers: HeaderMap, mut form: Multipa
     .await
     .map_err(anyhow::Error::from)??;
     let media = Media::new(New { sender, sender_email, contract, terms, file_name, asset_hash, emails }, &app.config.records_url, &now())?;
+    if !app.store.count("requests", &media.sender.did, &media.created_at[..10], REQUESTS_A_DAY).await? {
+        return Err(Oops(StatusCode::TOO_MANY_REQUESTS, "You have made as many requests as one day allows. Try again tomorrow.".into()));
+    }
     app.blobs.put(&flows::original(&media.id), bytes).await?;
     app.store.insert(&media).await?;
     Ok(Redirect::to(&format!("/requests/{}", media.id)))
@@ -381,6 +390,9 @@ fn receiver_card(m: &Media, r: &Receiver) -> String {
     let finished = m.finished_at.is_some();
     let place = format!("/requests/{}/receivers/{}", m.id, r.id);
     let mut out = format!(r#"<article class="card"><div class="row"><strong>{}</strong>{}</div>"#, esc(&r.email), badge(r.consent.state, finished, r.consent.in_file));
+    if let (Some(why), State::Asked, false) = (&r.unsent, r.consent.state, finished) {
+        out += &format!(r#"<p class="warn">The email could not be sent: {}. Then send a new link below.</p>"#, esc(why));
+    }
     if let Some(s) = &r.signer {
         out += &format!("<p>Signed as <strong>{}</strong>, {}.</p>", esc(&s.name), esc(flows::vouched(s)));
         if s.with == With::Mdoc {
@@ -609,6 +621,11 @@ async fn record(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<St
     Ok(page("Record of consents", None, &body).into_response())
 }
 
+async fn did_document(Shown(app): Shown<Shared>) -> Result<Response, Oops> {
+    let document = app.did_document.clone().ok_or_else(Oops::missing)?;
+    Ok(([(header::CONTENT_TYPE, "application/did+json"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], document.to_string()).into_response())
+}
+
 /// What a person's id in a credential leads to. The same for every id, so that it says nothing about who was asked.
 async fn person() -> Html<String> {
     page("A person", None, "<p>This address stands for one person in one consent. Who they are is in their signature on it. The registry doesn't say more.</p>")
@@ -639,8 +656,8 @@ async fn exchange(Shown(app): Shown<Shared>, Path(id): Path<String>) -> Result<R
 
 /// The emails that were not really sent, for local runs. They have people's private links.
 async fn outbox(Shown(app): Shown<Shared>) -> Page {
-    if app.mailer.uses_resend() || app.config.url.starts_with("https://") {
+    if app.mailer.is_real() || app.config.url.starts_with("https://") {
         return Err(Oops::missing());
     }
-    Ok(page("Emails", None, &app.mailer.outbox_body().await?))
+    Ok(page("Emails", None, &app.mailer.outbox().await?))
 }

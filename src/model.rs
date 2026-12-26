@@ -7,6 +7,7 @@ use cawg_consent_test::{
 };
 use demo_common::mongodb::{
     bson::{doc, Document},
+    options::ReturnDocument,
     Collection, Database,
 };
 use rand::RngCore;
@@ -85,6 +86,9 @@ pub struct Receiver {
     pub email: String,
     pub consent: Given,
     pub signer: Option<Signed>,
+    /// Why the email with their link did not go out.
+    #[serde(default)]
+    pub unsent: Option<String>,
 }
 
 /// How a receiver signed.
@@ -205,7 +209,7 @@ impl Media {
         let id = random_id();
         let credential = self.credential(Party::Receiver(&format!("{base}/p/{id}")), base, now)?;
         // No link yet: nobody has the secret of this hash
-        self.receivers.push(Receiver { id, token_hash: hash(&random_id()), email: email.into(), consent: Given::draft(credential, now), signer: None });
+        self.receivers.push(Receiver { id, token_hash: hash(&random_id()), email: email.into(), consent: Given::draft(credential, now), signer: None, unsent: None });
         Ok(())
     }
 
@@ -228,6 +232,7 @@ impl Media {
         r.signer = None;
         r.email = email.into();
         r.token_hash = hash(token);
+        r.unsent = None;
         Ok(())
     }
 
@@ -302,11 +307,19 @@ pub fn hash(secret: &str) -> String {
 #[derive(Clone)]
 pub struct Store {
     media: Collection<Document>,
+    counts: Collection<Document>,
 }
 
 impl Store {
     pub fn new(db: &Database) -> Self {
-        Self { media: db.collection("consent_registry_media") }
+        Self { media: db.collection("consent_registry_media"), counts: db.collection("consent_registry_counts") }
+    }
+
+    /// Counts one more `what` of a sender today. False: that is over `most`.
+    pub async fn count(&self, what: &str, sender: &str, day: &str, most: i64) -> Result<bool> {
+        let id = format!("{day}:{what}:{}", hash(sender));
+        let counted = self.counts.find_one_and_update(doc! { "_id": id }, doc! { "$inc": { "n": 1_i64 } }).upsert(true).return_document(ReturnDocument::After).await?;
+        Ok(counted.is_some_and(|c| c.get_i64("n").is_ok_and(|n| n <= most)))
     }
 
     fn document(media: &Media, version: i64) -> Result<Document> {
