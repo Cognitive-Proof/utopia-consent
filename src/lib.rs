@@ -15,6 +15,7 @@ mod pages;
 mod proof;
 mod signing;
 mod signoff;
+mod standing;
 
 use std::{
     collections::HashMap,
@@ -173,6 +174,11 @@ fn did_document(url: &str, key: &ed25519_dalek::SigningKey) -> Value {
 
 /// The whole site.
 pub fn app(config: Config, db: &Database) -> Result<Router> {
+    // Consents name people by their page here, and wallets sign only for a page on the host that we prove to be
+    let host = |url: &str| url.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or_default().to_ascii_lowercase());
+    if host(&config.records_url) != host(&config.url) {
+        return Err(anyhow!("CONSENT_REGISTRY_RECORDS_URL must be on the host of CONSENT_REGISTRY_URL: wallets refuse consents that name another"));
+    }
     let agent = Agent::new(AgentConfig {
         invitation_base_url: format!("{}/invitation", config.url),
         hosts: config.hosts.clone(),
@@ -192,7 +198,7 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
         kid: document["assertionMethod"][0].as_str().unwrap_or_default().into(),
         key,
     });
-    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME, own_did)?;
+    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, own_did)?;
     // Only mobile documents and signed records need these, so the rest works without
     let own = match (pki(&config.root, "consent-registry.key"), pki(&config.root, "consent-registry.chain.pem")) {
         (Ok(key), Ok(chain_pem)) => Some(Own { key: load_ed25519_pem(&key).context("consent-registry.key")?, chain_pem }),

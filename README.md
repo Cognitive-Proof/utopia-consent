@@ -26,7 +26,9 @@ It isn't online yet. Don't use real people's details: everything here is for tes
 
 The record at `/m/<id>` names nobody. It is a page, or JSON signed by the registry for `Accept: application/json`.
 
-Wallets are asked over DIDComm with [CAWG Sign-off](https://github.com/Cognitive-Proof/did-com-o-tron/blob/main/docs/protocols/cawg-signoff-1.0.md) (modes `identify`, `cosign` and `direct`), and for a mobile document over OpenID4VP with `transaction_data`.
+Wallets are asked over DIDComm with [CAWG Sign-off](https://github.com/Cognitive-Proof/did-com-o-tron/blob/main/docs/protocols/cawg-signoff-1.0.md), draft revision 3 (modes `identify`, `cosign` and `direct`), and for a mobile document over OpenID4VP with `transaction_data`.
+
+Each time someone answers, and again just before a file is signed, the registry reads their CA's revocation list or their card issuer's status list. If it says revoked, or can't be read, the answer is refused.
 
 ## Run it
 
@@ -55,7 +57,7 @@ Settings are environment variables, or lines in `.env` here:
 | Variable | For |
 |---|---|
 | `CONSENT_REGISTRY_URL` | its public address |
-| `CONSENT_REGISTRY_RECORDS_URL` | the address that files point to, if another; always `https` |
+| `CONSENT_REGISTRY_RECORDS_URL` | the address that files point to: `https`, on the same host, or wallets refuse the consents |
 | `CARD_ISSUERS`, `CARD_TYPE` | whose identity cards are accepted; Utopia's Citizen Card if not set |
 | `MDOC_ISSUER_CA`, `MDOC_TYPE`, `MDOC_NAMESPACE` | the mobile documents accepted; without `MDOC_ISSUER_CA`, none |
 | `MONGODB_URI`, `MONGODB_DB` | the database |
@@ -80,7 +82,7 @@ The scripts for Utopia World are in the utopia-world repository, `deploy/consent
 
 - **Certificates:** today's contain an email address, which becomes public in the file.
 - **Mobile documents:** their issuer must allow the registry's two transaction types (consent and withdrawal). The registry keeps the result of its check, not the document's signed answer.
-- **Identity cards:** it doesn't check whether one was revoked.
+- **Revoked certificates and cards:** they can't be used for anything, so whoever loses theirs can't withdraw a consent they gave with it.
 - **One instance:** sign-ins, QR codes and the count of what each visitor does are in memory.
 - **Deleting:** a request and its photo can't be deleted yet.
 - **JPEG only.**

@@ -127,12 +127,13 @@ pub fn finish(root: &Path, asset: &[u8], consents: &[Value], record_url: &str, c
     Ok(out.into_inner())
 }
 
-/// The file's identity assertion as CBOR, for the wallet to compare with what it signed.
-pub fn identity_assertion(root: &Path, file: &[u8]) -> Result<Vec<u8>> {
+/// The label of the file's manifest, and its identity assertion as CBOR, for the wallet to compare with what it signed.
+pub fn identity_assertion(root: &Path, file: &[u8]) -> Result<(String, Vec<u8>)> {
     let settings = Settings::new().with_toml(&c2pa_settings_toml(root, false)?)?;
     let reader = Reader::from_shared_context(&Context::new().with_settings(settings)?.into_shared()).with_stream("image/jpeg", Cursor::new(file))?;
     let detailed: Value = serde_json::from_str(&reader.detailed_json())?;
-    let assertion = &detailed["manifests"][reader.active_label().unwrap_or_default()]["assertion_store"]["cawg.identity"];
+    let label = reader.active_label().ok_or_else(|| anyhow!("the file has no manifest"))?;
+    let assertion = &detailed["manifests"][label]["assertion_store"]["cawg.identity"];
     let text = |v: &Value| v.as_str().map(|s| Cbor::Text(s.into())).ok_or_else(|| anyhow!("the identity assertion is not as expected"));
     let named = |name: &str, value: Cbor| (Cbor::Text(name.into()), value);
     let payload = &assertion["signer_payload"];
@@ -152,7 +153,7 @@ pub fn identity_assertion(root: &Path, file: &[u8]) -> Result<Vec<u8>> {
     ]);
     let mut out = Vec::new();
     ciborium::into_writer(&whole, &mut out)?;
-    Ok(out)
+    Ok((label.to_string(), out))
 }
 
 /// Bytes as c2pa-rs writes them in JSON: a list of numbers, or base64 (some as `b64'…'`).
