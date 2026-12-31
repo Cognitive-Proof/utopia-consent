@@ -63,6 +63,7 @@ Settings are environment variables, or lines in `.env` here:
 | `MONGODB_URI`, `MONGODB_DB` | the database |
 | `RESEND_API_KEY`, `EMAIL_FROM` | to send email. Without a key, emails are only shown at `/outbox`, and the registry won't start at an `https` address |
 | `PKI_CAWG_ROOT_PEM`, `PKI_C2PA_ROOT_PEM`, `PKI_CLAIM_SIGNER_KEY`, `PKI_CLAIM_SIGNER_CHAIN_PEM`, `PKI_CONSENT_REGISTRY_KEY`, `PKI_CONSENT_REGISTRY_CHAIN_PEM` | keys and certificates, in place of the files in `pki` |
+| `PUBLISHED_KEYS` | every public key the registry has had, and the next one, as a JWKS: its DID document lists them all, so what an old key signed still verifies. `PKI_CONSENT_REGISTRY_KEY` must be one of them. Without it, only that key is listed |
 | `GCS_BUCKET` | where photos are kept; without it, a local folder |
 | `APP_ROOT` | the folder with `contracts`, `schemas`, `contexts` and `pki`; the consent-a-tron checkout if not set |
 
