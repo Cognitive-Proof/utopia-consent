@@ -1,0 +1,125 @@
+/* The look of Utopia World's registries (utopia-film-registry, utopia-no-ai), with an accent of its own. */
+:root {
+  --ink: #17161a;
+  --ink-2: #2a2830;
+  --muted: #68646f;
+  --line: #e3e0e6;
+  --bg: #f6f5f9;
+  --card: #ffffff;
+  --accent: #5b3fb0;
+  --accent-2: #442c8c;
+  --gold: #f0c95c;
+  --ok: #1d7a4a;
+  --danger: #b42318;
+  --radius: 10px;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--bg);
+  font: 16px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+a { color: var(--accent-2); }
+h1, h2, h3 { line-height: 1.15; letter-spacing: -0.01em; }
+h1 { font-size: clamp(1.8rem, 3.4vw, 2.6rem); margin: 0.2em 0 0.35em; overflow-wrap: anywhere; }
+h2 { font-size: 1.3rem; margin: 1.8em 0 0.6em; }
+h3 { font-size: 1rem; margin: 0 0 6px; }
+
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+/* Header and footer */
+.header { background: var(--ink); border-bottom: 4px solid var(--accent); }
+.header-inner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 68px; gap: 8px 16px; padding-top: 8px; padding-bottom: 8px; }
+.brand { display: flex; align-items: center; gap: 12px; color: #fff; text-decoration: none; }
+.brand-mark { width: 34px; height: 34px; flex: none; border: 4px solid var(--gold); border-radius: 7px; position: relative; }
+.brand-mark::after { content: ''; position: absolute; left: 8px; top: 2px; width: 9px; height: 16px; border: solid var(--gold); border-width: 0 4px 4px 0; transform: rotate(45deg); }
+.brand-name { display: block; font-weight: 700; font-size: 1.08rem; letter-spacing: 0.01em; }
+.brand-sub { display: block; font-size: 0.74rem; color: #b9b4bf; }
+.nav { display: flex; align-items: center; gap: 14px; margin: 0; min-width: 0; }
+.nav-user { color: #b9b4bf; font-size: 0.9rem; overflow-wrap: anywhere; }
+.nav button { background: transparent; border-color: #4a4652; color: #f1eef3; white-space: nowrap; }
+.nav button:hover { background: var(--ink-2); border-color: #4a4652; }
+.main { padding-top: 32px; padding-bottom: 72px; min-height: calc(100vh - 160px); }
+.main > * { max-width: 760px; }
+.main > .wide { max-width: none; }
+.footer { border-top: 1px solid var(--line); padding: 20px 0 32px; color: var(--muted); font-size: 0.85rem; }
+
+/* Text */
+.lede { font-size: 1.12rem; color: var(--ink-2); }
+.muted { color: var(--muted); }
+.warn { color: var(--danger); }
+.small { font-size: 0.86rem; font-weight: 400; }
+.mono { font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere; }
+.notice { background: #fff6e0; border: 1px solid #f0d58f; border-radius: 8px; padding: 10px 14px; }
+
+/* Cards and lists */
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; margin: 0 0 14px; }
+.card > :last-child { margin-bottom: 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.row > * { min-width: 0; overflow-wrap: anywhere; }
+.actions { justify-content: flex-end; margin-top: 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 24px 0; }
+.grid .card { margin: 0; }
+.step-n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--gold); font-weight: 700; font-size: 0.85rem; margin-bottom: 8px; }
+.choice { display: flex; flex-direction: column; color: inherit; text-decoration: none; }
+.choice:hover { border-color: var(--accent); }
+.choice h2 { margin: 0 0 8px; font-size: 1.15rem; }
+.choice p { margin: 0 0 14px; }
+.choice .go { margin-top: auto; color: var(--accent-2); font-weight: 600; }
+.badge { display: inline-block; padding: 1px 9px; border-radius: 99px; background: #efedf0; color: var(--ink-2); font-size: 0.78rem; font-weight: 600; }
+.badge.ok { background: #e3f3ea; color: var(--ok); }
+.badge.fail { background: #fdeae8; color: var(--danger); }
+.asset img { display: block; max-width: 100%; max-height: 420px; border: 1px solid var(--line); border-radius: var(--radius); }
+dl.terms { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; }
+dl.terms dt { color: var(--muted); }
+dl.terms dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Buttons and forms */
+button, .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+button:hover, .button:hover { background: var(--accent-2); border-color: var(--accent-2); }
+button:disabled { opacity: 0.55; cursor: default; }
+button.secondary, .button.secondary { background: transparent; color: var(--ink); border-color: #cfcbd4; }
+button.secondary:hover, .button.secondary:hover { background: #efedf0; }
+button.secondary.danger { color: var(--danger); }
+button.link { background: none; border: 0; padding: 4px; color: var(--accent-2); text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; box-shadow: 0 0 0 2px var(--ink); }
+
+.form { display: grid; gap: 18px; }
+label, fieldset { font-size: 0.9rem; font-weight: 600; }
+label { display: grid; gap: 4px; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 4px; }
+fieldset p { margin: 0 0 8px; }
+input, select { font: inherit; font-size: 1rem; font-weight: 400; padding: 8px 10px; border: 1px solid #a9a4b0; border-radius: 7px; background: #fff; color: inherit; width: 100%; min-width: 0; }
+form .row input { flex: 1; width: auto; }
+.person { display: flex; gap: 8px; margin-bottom: 8px; }
+.person button { flex: none; width: 42px; padding: 0; font-size: 1.2rem; line-height: 1; }
+
+/* The code for a wallet */
+.code { text-align: center; margin-top: 18px; }
+.code [data-qr] { max-width: 340px; margin: 0 auto; }
+.code svg { display: block; width: 100%; height: auto; }
+
+@media (max-width: 480px) {
+  dl.terms { grid-template-columns: 1fr; }
+}

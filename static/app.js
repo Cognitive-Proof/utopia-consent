@@ -67,14 +67,58 @@ document.addEventListener('click', (e) => {
   if (button) start(button)
 })
 
-// The new request form shows the terms of the chosen contract only
-const contracts = document.querySelectorAll('input[name=contract]')
-function showTerms() {
-  const chosen = document.querySelector('input[name=contract]:checked')?.value
-  document.querySelectorAll('[data-terms]').forEach((t) => {
-    t.hidden = t.dataset.terms !== chosen
-    t.querySelectorAll('input, select').forEach((i) => { i.disabled = t.hidden })
+// Who to ask: a box for each person
+const people = document.querySelector('[data-people]')
+if (people) {
+  const most = Number(people.dataset.people)
+  const add = people.querySelector('[data-add]')
+  const rows = () => [...people.querySelectorAll('.person')]
+  const box = (row) => row.querySelector('input')
+  const needed = box(rows()[0]).required
+  const update = () => {
+    const all = rows()
+    all.forEach((row, n) => {
+      row.querySelector('[data-remove]').hidden = all.length === 1
+      // The first is needed if anyone is; an empty one after it is nobody
+      box(row).required = needed && n === 0
+    })
+    add.disabled = all.length >= most
+  }
+  const another = () => {
+    const row = rows()[0].cloneNode(true)
+    box(row).value = ''
+    add.before(row)
+    return row
+  }
+  add.addEventListener('click', () => {
+    const row = another()
+    update()
+    box(row).focus()
   })
+  people.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-remove]')?.closest('.person')
+    if (!row) return
+    const next = row.nextElementSibling.matches('.person') ? row.nextElementSibling : row.previousElementSibling
+    row.remove()
+    update()
+    box(next).focus()
+  })
+  // A list pasted into one box goes into as many as it needs
+  people.addEventListener('paste', (e) => {
+    const row = e.target.closest('.person')
+    const emails = (e.clipboardData?.getData('text') ?? '').split(/[\s,;]+/).filter(Boolean)
+    if (!row || emails.length < 2 || rows().length - 1 + emails.length > most) return
+    e.preventDefault()
+    box(row).value = emails[0]
+    emails.slice(1).forEach((email) => { box(another()).value = email })
+    update()
+  })
+
+  // The only rights holder has nobody to ask
+  const holders = document.querySelector('select[name=rightsHolders]')
+  const show = () => { people.hidden = people.disabled = holders.value === 'sole' }
+  if (holders) {
+    holders.addEventListener('change', show)
+    show()
+  }
 }
-contracts.forEach((c) => c.addEventListener('change', showTerms))
-if (contracts.length) showTerms()

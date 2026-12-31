@@ -99,8 +99,8 @@ fn cbor_assertion(label: &str, cbor: &[u8], salt: Option<&[u8]>) -> Vec<u8> {
     [boxed(b"jumd", &description), boxed(b"cbor", cbor)].concat()
 }
 
-/// Signs `asset` (JPEG). Blocks while the wallet signs.
-pub fn finish(root: &Path, asset: &[u8], consents: &[Value], record_url: &str, chain: Vec<Vec<u8>>, sign: Sign) -> Result<Vec<u8>> {
+/// Signs `asset`, of media type `format`. Blocks while the wallet signs.
+pub fn finish(root: &Path, format: &str, asset: &[u8], consents: &[Value], record_url: &str, chain: Vec<Vec<u8>>, sign: Sign) -> Result<Vec<u8>> {
     let settings = Settings::new().with_toml(&c2pa_settings_toml(root, false)?)?;
     let context = Context::new().with_settings(settings)?.into_shared();
     let link = registry_assertion(record_url);
@@ -119,7 +119,7 @@ pub fn finish(root: &Path, asset: &[u8], consents: &[Value], record_url: &str, c
     signer.add_identity_assertion(identity);
 
     let mut out = Cursor::new(Vec::new());
-    let done = builder.sign(&signer, "image/jpeg", &mut Cursor::new(asset), &mut out);
+    let done = builder.sign(&signer, format, &mut Cursor::new(asset), &mut out);
     if let Some(error) = failed.lock().unwrap().take() {
         return Err(error);
     }
@@ -128,9 +128,9 @@ pub fn finish(root: &Path, asset: &[u8], consents: &[Value], record_url: &str, c
 }
 
 /// The label of the file's manifest, and its identity assertion as CBOR, for the wallet to compare with what it signed.
-pub fn identity_assertion(root: &Path, file: &[u8]) -> Result<(String, Vec<u8>)> {
+pub fn identity_assertion(root: &Path, format: &str, file: &[u8]) -> Result<(String, Vec<u8>)> {
     let settings = Settings::new().with_toml(&c2pa_settings_toml(root, false)?)?;
-    let reader = Reader::from_shared_context(&Context::new().with_settings(settings)?.into_shared()).with_stream("image/jpeg", Cursor::new(file))?;
+    let reader = Reader::from_shared_context(&Context::new().with_settings(settings)?.into_shared()).with_stream(format, Cursor::new(file))?;
     let detailed: Value = serde_json::from_str(&reader.detailed_json())?;
     let label = reader.active_label().ok_or_else(|| anyhow!("the file has no manifest"))?;
     let assertion = &detailed["manifests"][label]["assertion_store"]["cawg.identity"];

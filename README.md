@@ -6,7 +6,7 @@ It isn't online yet. Don't use real people's details: everything here is for tes
 
 ## How it works
 
-1. The sender signs in by QR code with the CAWG certificate in their wallet, uploads a JPEG, picks a contract and names people by email.
+1. The sender signs in by QR code with the CAWG certificate in their wallet, chooses a contract, uploads a JPG or PNG and names people by email.
 2. The sender's wallet signs one consent credential per person. Each person gets a private link.
 3. They sign or decline there. They can withdraw later at the same link, except from a Creative Commons license.
 4. The sender confirms that each name is who they asked, or asks again with a new link.
@@ -86,7 +86,7 @@ The scripts for Utopia World are in the utopia-world repository, `deploy/consent
 - **Revoked certificates and cards:** they can't be used for anything, so whoever loses theirs can't withdraw a consent they gave with it.
 - **One instance:** sign-ins, QR codes and the count of what each visitor does are in memory.
 - **Deleting:** a request and its photo can't be deleted yet.
-- **JPEG only.**
+- **JPG and PNG only.**
 
 ## License
 

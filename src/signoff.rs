@@ -148,6 +148,8 @@ pub struct Ask {
 }
 
 pub struct Asset {
+    /// Media type of the upload. The thumbnail is always a JPEG.
+    pub format: &'static str,
     /// Of the whole upload: base64url.
     pub sha256: String,
     /// What the consents name the file by: its C2PA hard binding, as in their `assetBinding`.
@@ -369,7 +371,7 @@ impl Conversation {
         self.deadline = now_seconds() + EXCHANGE_TIME.as_secs();
         let mut request = Message::new(kind("request"), Value::Null).pthid(self.invitation_id.clone()).expires_time(self.deadline);
         if let Some(asset) = &ask.asset {
-            body["asset"] = json!({ "format": "image/jpeg", "sha256": asset.sha256, "thumbnail": "#thumb" });
+            body["asset"] = json!({ "format": asset.format, "sha256": asset.sha256, "thumbnail": "#thumb" });
             if ask.mode == "cosign" {
                 body["asset"]["binding"] = asset.binding.clone();
             }
