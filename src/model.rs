@@ -26,6 +26,60 @@ pub struct Sender {
     pub vouched_by: String,
 }
 
+/// What a photo can be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// Also what requests from before there was a choice are.
+    #[default]
+    Jpeg,
+    Png,
+}
+
+impl Format {
+    /// By the file's first bytes: its name can be wrong.
+    pub fn of(file: &[u8]) -> Option<Self> {
+        match image::guess_format(file).ok()? {
+            image::ImageFormat::Jpeg => Some(Self::Jpeg),
+            image::ImageFormat::Png => Some(Self::Png),
+            _ => None,
+        }
+    }
+
+    pub fn image(self) -> image::ImageFormat {
+        match self {
+            Self::Jpeg => image::ImageFormat::Jpeg,
+            Self::Png => image::ImageFormat::Png,
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        self.image().to_mime_type()
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+
+    /// `name` with an extension that is right for this format: programs go by it.
+    pub fn named(self, name: &str) -> String {
+        let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+        let known = |e: &str| match e.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "png" => Some(Self::Png),
+            _ => None,
+        };
+        match known(extension) {
+            Some(format) if format == self => name.into(),
+            Some(_) => format!("{stem}.{}", self.extension()),
+            None => format!("{name}.{}", self.extension()),
+        }
+    }
+}
+
 /// A file, and the consents for it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Media {
@@ -37,6 +91,8 @@ pub struct Media {
     pub contract: Contract,
     pub terms: Map<String, Value>,
     pub file_name: String,
+    #[serde(default)]
+    pub format: Format,
     /// What the file's C2PA data hash will be (base64 SHA-256).
     pub asset_hash: String,
     pub created_at: String,
@@ -142,6 +198,7 @@ pub struct New {
     pub contract: Contract,
     pub terms: Map<String, Value>,
     pub file_name: String,
+    pub format: Format,
     pub asset_hash: String,
     pub emails: Vec<String>,
 }
@@ -149,7 +206,7 @@ pub struct New {
 impl Media {
     /// `base`: where the registry's https URLs start.
     pub fn new(new: New, base: &str, now: &str) -> Result<Self> {
-        let New { sender, sender_email, contract, terms, file_name, asset_hash, emails } = new;
+        let New { sender, sender_email, contract, terms, file_name, format, asset_hash, emails } = new;
         let id = random_id();
         let mut media = Self {
             id,
@@ -158,6 +215,7 @@ impl Media {
             contract,
             terms,
             file_name,
+            format,
             asset_hash,
             created_at: now.into(),
             own: None,
@@ -391,6 +449,7 @@ mod tests {
                 contract: Contract::load(&root, contract)?,
                 terms: terms.as_object().unwrap().clone(),
                 file_name: "a.jpg".into(),
+                format: Format::Jpeg,
                 asset_hash: "aGFzaA==".into(),
                 emails: emails.iter().map(|e| e.to_string()).collect(),
             },
@@ -435,6 +494,26 @@ mod tests {
         m.ask_again(&id, "c@example.com", "t", NOW).unwrap();
         let r = m.receiver(&id).unwrap();
         assert_eq!((r.consent.state, &r.consent.credential["proof"], r.token_hash.as_str()), (State::Asked, &json!(["sender's"]), hash("t").as_str()));
+    }
+
+    #[test]
+    fn formats() {
+        assert_eq!(Format::of(b"\x89PNG\r\n\x1a\n"), Some(Format::Png));
+        assert_eq!(Format::of(b"\xff\xd8\xff\xe0"), Some(Format::Jpeg));
+        assert_eq!(Format::of(b"GIF89a"), None);
+        for (format, name, right) in [
+            (Format::Png, "a.PNG", "a.PNG"),
+            (Format::Jpeg, "a.jpeg", "a.jpeg"),
+            (Format::Png, "a.jpg", "a.png"),
+            (Format::Png, "a", "a.png"),
+            (Format::Jpeg, "v1.2", "v1.2.jpg"),
+        ] {
+            assert_eq!(format.named(name), right);
+        }
+        // A request that was kept before there was a choice
+        let mut old = serde_json::to_value(new("be-in-media", json!({}), &["a@example.com"]).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("format");
+        assert_eq!(serde_json::from_value::<Media>(old).unwrap().format, Format::Jpeg);
     }
 
     #[test]

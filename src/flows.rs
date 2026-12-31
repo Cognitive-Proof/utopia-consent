@@ -15,22 +15,23 @@ use crate::{
     limits::EMAILS_A_DAY,
     exchange::{with_link, with_wallet, Done},
     mdoc,
-    model::{hash, random_id, Given, Media, Sender, Signed, State, With},
+    model::{hash, random_id, Format, Given, Media, Sender, Signed, State, With},
     signing::{self, registry_assertion, REGISTRY_LABEL},
     signoff::{Answer, Ask, Asset, Conversation, Finished},
     Shared,
 };
 
-pub fn original(id: &str) -> String {
-    format!("consent-registry/{id}/original.jpg")
+pub fn original(media: &Media) -> String {
+    format!("consent-registry/{}/original.{}", media.id, media.format.extension())
 }
 
 /// The file as a wallet shows it.
 async fn asset(app: &Shared, media: &Media) -> Result<Asset> {
-    let bytes = app.blobs.get(&original(&media.id)).await?;
-    let (thumbnail, sha256) = tokio::task::spawn_blocking(move || (thumbnail(&bytes), sha256(&bytes))).await?;
+    let bytes = app.blobs.get(&original(media)).await?;
+    let format = media.format;
+    let (thumbnail, sha256) = tokio::task::spawn_blocking(move || (thumbnail(&bytes, format), sha256(&bytes))).await?;
     let thumbnail = thumbnail.ok_or_else(|| anyhow!("the photo can't be shown in a wallet"))?;
-    Ok(Asset { sha256, binding: binding(media), thumbnail })
+    Ok(Asset { format: format.mime(), sha256, binding: binding(media), thumbnail })
 }
 
 /// Of a whole file, as the protocol writes it.
@@ -45,9 +46,12 @@ fn binding(media: &Media) -> Value {
     json!({ "bindingType": "c2pa.hash.data", "alg": "sha256", "hash": media.asset_hash })
 }
 
-/// A JPEG of at most 320 pixels and 256 KB.
-fn thumbnail(file: &[u8]) -> Option<Vec<u8>> {
-    let small = image::load_from_memory_with_format(file, image::ImageFormat::Jpeg).ok()?.thumbnail(320, 320).to_rgb8();
+/// A JPEG of at most 320 pixels and 256 KB. What is transparent in the photo is white in it.
+fn thumbnail(file: &[u8], format: Format) -> Option<Vec<u8>> {
+    let small = image::load_from_memory_with_format(file, format.image()).ok()?.thumbnail(320, 320).to_rgba8();
+    let mut on_white = image::RgbaImage::from_pixel(small.width(), small.height(), image::Rgba([255; 4]));
+    image::imageops::overlay(&mut on_white, &small, 0, 0);
+    let small = image::DynamicImage::from(on_white).to_rgb8();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&small).ok()?;
     (out.len() <= 256 * 1024).then_some(out)
@@ -281,15 +285,15 @@ pub async fn finish(app: &Shared, media: &Media) -> Result<Value> {
         ],
         ..Default::default()
     };
-    let (shared, id) = (app.clone(), media.id.clone());
-    with_wallet(app, "Sign the finished file", |mut wallet, going| async move {
+    let (shared, id, original, format) = (app.clone(), media.id.clone(), original(media), media.format);
+    with_wallet(app, "Sign the finished file", move |mut wallet, going| async move {
         let answer = match wallet.ask(&ask).await {
             Ok(answer) => answer,
             Err(error) => return (wallet, Err(error)),
         };
         going.now("Making the file. Your wallet signs it.");
         let wallet = Arc::new(tokio::sync::Mutex::new(wallet));
-        let result = make(&shared, &id, consents, record_url, answer, wallet.clone()).await;
+        let result = make(&shared, &id, &original, format, consents, record_url, answer, wallet.clone()).await;
         // Nobody else has it any more: the closure that signed is gone with its thread
         let mut wallet = Arc::try_unwrap(wallet).ok().expect("one owner").into_inner();
         if let Ok(file) = &result {
@@ -303,28 +307,29 @@ pub async fn finish(app: &Shared, media: &Media) -> Result<Value> {
 }
 
 /// Returns what the wallet is told of the file.
-async fn make(app: &Shared, id: &str, consents: Vec<Value>, record_url: String, answer: Answer, wallet: Arc<tokio::sync::Mutex<Conversation>>) -> Result<Finished> {
-    let upload = app.blobs.get(&original(id)).await?;
+#[allow(clippy::too_many_arguments)]
+async fn make(app: &Shared, id: &str, original: &str, format: Format, consents: Vec<Value>, record_url: String, answer: Answer, wallet: Arc<tokio::sync::Mutex<Conversation>>) -> Result<Finished> {
+    let upload = app.blobs.get(original).await?;
     let inputs = Inputs { card_issuers: app.card_issuers().await, ..Default::default() };
     let (root, handle, in_file) = (app.config.root.clone(), tokio::runtime::Handle::current(), consents.clone());
     let (file, finished) = tokio::task::spawn_blocking(move || {
         let Answer { did, chain, .. } = answer;
         let sign = Box::new(move |bytes: &[u8], checked: &[(String, Vec<u8>)]| handle.block_on(async { wallet.lock().await.sign(bytes, checked, &did).await }));
-        let file = signing::finish(&root, &upload, &consents, &record_url, chain, sign)?;
+        let file = signing::finish(&root, format.mime(), &upload, &consents, &record_url, chain, sign)?;
         // As anyone who gets the file will
-        let report = verify_asset(&root, "image/jpeg", &file, &inputs)?;
+        let report = verify_asset(&root, format.mime(), &file, &inputs)?;
         if !report.valid {
             let failed = report.credentials.iter().flat_map(|c| &c.outcomes).filter(|o| !o.pass).map(|o| format!("{}: {}", o.code, o.explanation));
             let failed: Vec<String> = report.c2pa_failures.iter().map(|f| f.code.clone()).chain(failed).collect();
             bail!("the finished file does not verify: {}", failed.join("; "));
         }
-        let (manifest_label, identity) = signing::identity_assertion(&root, &file)?;
+        let (manifest_label, identity) = signing::identity_assertion(&root, format.mime(), &file)?;
         let finished = Finished { identity, manifest_label, sha256: sha256(&file) };
         anyhow::Ok((file, finished))
     })
     .await??;
     // Named anew each time: another try must not replace a file that is finished
-    let kept = format!("consent-registry/{id}/signed-{}.jpg", random_id());
+    let kept = format!("consent-registry/{id}/signed-{}.{}", random_id(), format.extension());
     app.blobs.put(&kept, file).await?;
     let at = now();
     let (media, ()) = app

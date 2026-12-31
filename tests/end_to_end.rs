@@ -312,7 +312,7 @@ impl World {
         let contexts = HashMap::from([("https://citizens.utopia-world.dev/contexts/CitizenCard/v1.jsonld".to_string(), context)]);
         let root = self.root.path().to_path_buf();
         let inputs = Inputs { card_issuers: vec![CardIssuer { did_document, contexts }], ..Default::default() };
-        tokio::task::spawn_blocking(move || verify_asset(&root, "image/jpeg", &file, &inputs).unwrap()).await.unwrap()
+        tokio::task::spawn_blocking(move || verify_asset(&root, image::guess_format(&file).unwrap().to_mime_type(), &file, &inputs).unwrap()).await.unwrap()
     }
 
     /// The public record, by the state of each credential.
@@ -350,12 +350,17 @@ impl Browser {
 
     /// Uploads the photo. Returns the request's path.
     async fn create(&self, fields: &[(&str, &str)]) -> Result<String, String> {
-        let part = reqwest::multipart::Part::bytes(PHOTO.to_vec()).file_name("beach.jpg").mime_str("image/jpeg").unwrap();
+        self.create_with(PHOTO.to_vec(), "beach.jpg", fields).await
+    }
+
+    async fn create_with(&self, file: Vec<u8>, name: &str, fields: &[(&str, &str)]) -> Result<String, String> {
+        let part = reqwest::multipart::Part::bytes(file).file_name(name.to_string());
         let mut form = reqwest::multipart::Form::new().part("file", part);
+        let (contract, fields) = fields.split_first().unwrap();
         for (k, v) in fields {
             form = form.text(k.to_string(), v.to_string());
         }
-        let response = self.http.post(format!("{}/new", self.url)).multipart(form).send().await.unwrap();
+        let response = self.http.post(format!("{}/new/{}", self.url, contract.1)).multipart(form).send().await.unwrap();
         let path = response.url().path().to_string();
         if response.status().is_success() { Ok(path) } else { Err(response.text().await.unwrap()) }
     }
@@ -448,8 +453,7 @@ async fn people_in_a_photo_consent_each_in_their_own_way() {
     let sender = world.sign_in(&sam).await;
 
     assert!(sender.create(&[("contract", "be-in-media")]).await.unwrap_err().contains("at least one person"));
-    let people = "dana@example.com ada@example.com\nmax@example.com, no@example.com";
-    let request = sender.create(&[("contract", "be-in-media"), ("receivers", people), ("sender_email", "sam@example.com")]).await.unwrap();
+    let request = sender.create(&[("contract", "be-in-media"), ("email", "dana@example.com"), ("email", ""), ("email", "ada@example.com"), ("email", "max@example.com"), ("email", "no@example.com"), ("sender_email", "sam@example.com")]).await.unwrap();
     let id = request.rsplit('/').next().unwrap().to_string();
     assert!(sender.code(&format!("{request}/finish")).await.is_err(), "nobody signed");
     sender.sign(&format!("{request}/send"), &sam, None).await.unwrap();
@@ -514,7 +518,15 @@ async fn one_person_licenses_their_own_work() {
     let Some(world) = World::new().await else { return };
     let sam = world.certified("sam@example.com").await;
     let sender = world.sign_in(&sam).await;
-    let terms = |holders| [("contract", "creative-commons"), ("creative-commons.license", "CC-BY-4.0"), ("creative-commons.rightsHolders", holders)];
+    // Each contract has a page with its own fields only
+    let home = sender.page("/").await;
+    for (contract, own, not) in [("be-in-media", "Who is in the photo?", "license"), ("creative-commons", "name=\"license\"", "name=\"website\""), ("on-website", "name=\"website\"", "name=\"license\"")] {
+        assert!(home.contains(&format!("href=\"/new/{contract}\"")));
+        let form = sender.page(&format!("/new/{contract}")).await;
+        assert!(form.contains(own) && !form.contains(not), "{contract}");
+    }
+    assert_eq!(sender.get("/new/other").await.0, 404);
+    let terms = |holders| [("contract", "creative-commons"), ("license", "CC-BY-4.0"), ("rightsHolders", holders)];
     assert!(sender.create(&terms("joint")).await.is_err(), "the others have to be named");
     let request = sender.create(&terms("sole")).await.unwrap();
     sender.sign(&format!("{request}/send"), &sam, None).await.unwrap();
@@ -527,11 +539,44 @@ async fn one_person_licenses_their_own_work() {
 }
 
 #[tokio::test]
+async fn a_png_is_as_good_as_a_jpeg() {
+    let Some(world) = World::new().await else { return };
+    let sam = world.certified("sam@example.com").await;
+    let sender = world.sign_in(&sam).await;
+    let terms = [("contract", "creative-commons"), ("license", "CC-BY-4.0"), ("rightsHolders", "sole")];
+    // Partly transparent
+    let picture = image::RgbaImage::from_fn(640, 400, |x, y| image::Rgba([x as u8, y as u8, 90, if x < 320 { 0 } else { 255 }]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut png = png.into_inner();
+    // The second time, with the Content Credentials of the first
+    for _ in 0..2 {
+        // It is a PNG whatever its name says
+        let request = sender.create_with(png.clone(), "beach.jpg", &terms).await.unwrap();
+        assert!(sender.page(&request).await.contains("beach.png"));
+        assert_eq!(sender.download(&format!("{request}/media")).await, png);
+        sender.sign(&format!("{request}/send"), &sam, None).await.unwrap();
+        sender.sign(&format!("{request}/finish"), &sam, None).await.unwrap();
+        let response = sender.http.get(format!("{}{request}/signed", sender.url)).send().await.unwrap();
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.headers()["content-disposition"], "attachment; filename=\"signed-beach.png\"");
+        png = response.bytes().await.unwrap().to_vec();
+        let report = world.verify(png.clone()).await;
+        assert!(report.valid && report.credentials.len() == 1, "{}", serde_json::to_string_pretty(&report.credentials).unwrap());
+        assert_eq!(image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().to_rgba8(), picture);
+    }
+    for file in [&b"GIF89a"[..], &png[..200]] {
+        assert!(sender.create_with(file.to_vec(), "beach.png", &terms).await.unwrap_err().contains("not a JPG or PNG"));
+    }
+    world.done().await;
+}
+
+#[tokio::test]
 async fn a_request_is_its_senders_and_a_link_is_its_receivers() {
     let Some(world) = World::new().await else { return };
     let (sam, eve, dana) = tokio::join!(world.certified("sam@example.com"), world.certified("eve@example.com"), world.certified("dana@example.com"));
     let (sender, other, anyone) = (world.sign_in(&sam).await, world.sign_in(&eve).await, world.browser());
-    let request = sender.create(&[("contract", "on-website"), ("on-website.website", "https://shop.example"), ("receivers", "dana@exmple.com")]).await.unwrap();
+    let request = sender.create(&[("contract", "on-website"), ("website", "https://shop.example"), ("email", "dana@exmple.com")]).await.unwrap();
     let id = request.rsplit('/').next().unwrap();
     for path in ["", "/media", "/signed"] {
         assert_eq!(other.get(&format!("{request}{path}")).await.0, 404);

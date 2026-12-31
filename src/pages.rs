@@ -18,13 +18,14 @@ use crate::{
     exchange::Progress,
     flows::{self, Whose},
     limits::{visitor, REQUESTS_A_DAY},
-    model::{check_email, random_id, Given, Media, New, Receiver, Sender, State, With, MAX_RECEIVERS},
+    model::{check_email, random_id, Format, Given, Media, New, Receiver, Sender, State, With, MAX_RECEIVERS},
     Shared, NAME,
 };
 
 const CONTRACTS: [&str; 3] = ["be-in-media", "creative-commons", "on-website"];
 const MAX_FILE: usize = 20 * 1024 * 1024;
 const COOKIE: &str = "consent_registry";
+const STYLE: &str = include_str!("../static/style.css");
 const APP_JS: &str = include_str!("../static/app.js");
 
 pub fn router(app: Shared) -> Router {
@@ -32,7 +33,7 @@ pub fn router(app: Shared) -> Router {
         .route("/", get(home))
         .route("/sign-in", post(sign_in))
         .route("/sign-out", post(sign_out))
-        .route("/new", get(new_form).post(create).layer(DefaultBodyLimit::max(MAX_FILE + 64 * 1024)))
+        .route("/new/{contract}", get(new_form).post(create).layer(DefaultBodyLimit::max(MAX_FILE + 64 * 1024)))
         .route("/requests/{id}", get(request))
         .route("/requests/{id}/media", get(request_media))
         .route("/requests/{id}/signed", get(signed_file))
@@ -54,7 +55,7 @@ pub fn router(app: Shared) -> Router {
         .route("/exchanges/{id}", get(exchange))
         .route("/.well-known/did.json", get(did_document))
         .route("/outbox", get(outbox))
-        .route("/static/style.css", get(demo_common::style_css))
+        .route("/static/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], STYLE) }))
         .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], APP_JS) }))
         .fallback(|| async { Oops::missing() })
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -125,16 +126,19 @@ type Offered = Result<Json<Value>, Oops>;
 // ---------------------------------------------------------------- layout
 
 fn page(title: &str, who: Option<&Sender>, body: &str) -> Html<String> {
-    let who = who.map(|s| format!(r#"<form method="post" action="/sign-out" class="row"><span class="muted">{}</span><button class="link">Sign out</button></form>"#, esc(&s.name))).unwrap_or_default();
+    let who = who.map(|s| format!(r#"<form method="post" action="/sign-out" class="nav"><span class="nav-user">{}</span><button>Sign out</button></form>"#, esc(&s.name))).unwrap_or_default();
     Html(format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · {NAME}</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head>
-<body class="registry"><main>
-<header><div class="row"><div class="site"><a href="/" style="color:inherit;text-decoration:none">{NAME}</a></div>{who}</div><h1>{title}</h1></header>
+<body><header class="header"><div class="wrap header-inner">
+<a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span><span class="brand-name">Utopia {NAME}</span><span class="brand-sub">Consents that stay with the photo</span></span></a>{who}
+</div></header>
+<main class="wrap main"><h1>{title}</h1>
 {body}
-<p class="muted" style="margin-top:48px;font-size:13px">Test environment</p>
-</main></body></html>"#,
+</main>
+<footer class="footer"><div class="wrap">A test registry in Utopia World. Utopia is fictional: its consents and certificates must never be trusted outside it.</div></footer>
+</body></html>"#,
         title = esc(title),
     ))
 }
@@ -145,8 +149,8 @@ fn code_button(url: &str, label: &str, class: &str) -> String {
 }
 
 /// Where the code appears.
-const CODE: &str = r#"<div class="card center" data-code hidden role="status" aria-live="polite">
-<div data-qr style="max-width:360px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden"></div><p data-text></p>
+const CODE: &str = r#"<div class="card code" data-code hidden role="status" aria-live="polite">
+<div data-qr></div><p data-text></p>
 <p data-link-row><button type="button" class="link" data-copy>Copy as a link, for a wallet on this device</button></p></div>"#;
 
 fn badge(state: State, finished: bool, in_file: bool) -> String {
@@ -191,14 +195,28 @@ async fn own(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Media, Oops>
 
 async fn home(Shown(app): Shown<Shared>, headers: HeaderMap) -> Page {
     let Some(sender) = session(&app, &headers) else {
+        let steps: String = [
+            ("Choose", "Say what the consent is for, and upload a photo."),
+            ("Sign", "Scan a code with your wallet. Anyone you ask gets an email."),
+            ("They answer", "Each person signs with their own wallet, or declines."),
+            ("Finish", "Confirm who signed, and sign the finished photo."),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, (title, text))| format!(r#"<div class="card"><span class="step-n">{}</span><h3>{title}</h3><p class="muted">{text}</p></div>"#, n + 1))
+        .collect();
         let body = format!(
-            r#"<p>Ask the people in a photo for their consent, or license your own work. Each person signs with their own wallet. The signed file carries every consent, and this registry keeps which of them still stand.</p>
-<ol><li>Upload a photo and choose what to ask.</li><li>Sign with the CAWG certificate in your wallet. The people you name get an email.</li><li>Each of them signs, or declines.</li><li>You confirm who signed, and sign the finished file.</li></ol>
-<p>{}</p>{CODE}"#,
+            r#"<p class="lede">Ask the people in a photo for their consent, or license your own work. The signed photo carries every consent, and this registry keeps which of them still stand.</p>
+<p>{}</p>{CODE}<section class="grid wide">{steps}</section>"#,
             code_button("/sign-in", "Sign in with your wallet", "")
         );
         return Ok(page("Consent for photos", None, &body));
     };
+    let mut choices = String::new();
+    for id in CONTRACTS {
+        let c = Contract::load(&app.config.root, id)?;
+        choices += &format!(r#"<a class="card choice" href="/new/{id}"><h2>{}</h2><p class="muted">{}</p><span class="go">Start</span></a>"#, esc(&c.title), about(id));
+    }
     let list: String = app
         .store
         .of_sender(&sender.did)
@@ -216,7 +234,7 @@ async fn home(Shown(app): Shown<Shared>, headers: HeaderMap) -> Page {
         })
         .collect();
     let list = if list.is_empty() { r#"<p class="muted">You have not asked for any consent yet.</p>"#.into() } else { list };
-    Ok(page("Your requests", Some(&sender), &format!(r#"<p><a class="button" href="/new">New request</a></p>{list}"#)))
+    Ok(page("What is the consent for?", Some(&sender), &format!(r#"<nav class="grid wide" aria-label="Kinds of consent">{choices}</nav><h2>Your requests</h2>{list}"#)))
 }
 
 async fn sign_in(Shown(app): Shown<Shared>) -> Offered {
@@ -230,45 +248,57 @@ async fn sign_out(Shown(app): Shown<Shared>, headers: HeaderMap) -> Response {
     ([(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0"))], Redirect::to("/")).into_response()
 }
 
-async fn new_form(Shown(app): Shown<Shared>, headers: HeaderMap) -> Page {
-    let sender = signed_in(&app, &headers)?;
-    let mut choices = String::new();
-    for (n, id) in CONTRACTS.iter().enumerate() {
-        let c = Contract::load(&app.config.root, id)?;
-        let mut fields = String::new();
-        for t in &c.terms {
-            let name = format!("{id}.{}", t.name);
-            let input = match t.kind {
-                TermKind::Select => {
-                    let options: String = t.options.iter().map(|o| format!(r#"<option value="{0}">{1}</option>"#, esc(o), esc(option_label(o)))).collect();
-                    format!(r#"<select name="{name}">{options}</select>"#)
-                }
-                TermKind::Url => format!(r#"<input type="url" name="{name}" placeholder="https://" pattern="https://.*">"#),
-                TermKind::Text => format!(r#"<input name="{name}" maxlength="300">"#),
-            };
-            fields += &format!("<label>{}{}{input}</label>", esc(&t.label), if t.required { "" } else { " (optional)" });
-        }
-        choices += &format!(
-            r#"<label class="identity"><input type="radio" name="contract" value="{id}"{}><span>{}<span class="muted">{}</span></span></label><div data-terms="{id}">{fields}</div>"#,
-            if n == 0 { " checked" } else { "" },
-            esc(&c.statement),
-            match *id {
-                "be-in-media" => "For the people in the photo. At least one other person signs.",
-                "creative-commons" => "For your own work. You sign, and so do any other rights holders. A license can't be withdrawn.",
-                _ => "You sign, and so do the people you name, if any.",
-            }
-        );
+/// Who signs a contract, for whoever chooses one.
+fn about(contract: &str) -> &'static str {
+    match contract {
+        "be-in-media" => "For the people in the photo. At least one other person signs.",
+        "creative-commons" => "For your own work. You sign, and so do any other rights holders. A license can't be withdrawn.",
+        _ => "You sign, and so do the people you name, if any.",
     }
+}
+
+/// The contract a page is for.
+fn contract(app: &Shared, id: &str) -> Result<Contract, Oops> {
+    let id = CONTRACTS.iter().find(|c| **c == id).ok_or_else(Oops::missing)?;
+    Ok(Contract::load(&app.config.root, id)?)
+}
+
+async fn new_form(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Page {
+    let sender = signed_in(&app, &headers)?;
+    let c = contract(&app, &id)?;
+    let mut fields = String::new();
+    for t in &c.terms {
+        let (name, required) = (esc(&t.name), if t.required { " required" } else { "" });
+        let input = match t.kind {
+            TermKind::Select => {
+                let options: String = t.options.iter().map(|o| format!(r#"<option value="{0}">{1}</option>"#, esc(o), esc(option_label(o)))).collect();
+                format!(r#"<select name="{name}">{options}</select>"#)
+            }
+            TermKind::Url => format!(r#"<input type="url" name="{name}" placeholder="https://" pattern="https://.*"{required}>"#),
+            TermKind::Text => format!(r#"<input name="{name}" maxlength="300"{required}>"#),
+        };
+        fields += &format!("<label>{}{}{input}</label>", esc(&t.label), if t.required { "" } else { " (optional)" });
+    }
+    let (who, required) = match id.as_str() {
+        "be-in-media" => ("Who is in the photo?", " required"),
+        // Shown when there are any
+        "creative-commons" => ("Who are the other rights holders?", " required"),
+        _ => ("Who else has to consent? (optional)", ""),
+    };
     let body = format!(
-        r#"<form method="post" enctype="multipart/form-data">
-<label>Photo (JPEG, up to 20 MB)<input type="file" name="file" accept="image/jpeg" required></label>
-<fieldset class="identities"><legend>What to consent to</legend>{choices}</fieldset>
-<label>Who to ask: one email address a line, at most {MAX_RECEIVERS}<textarea name="receivers" rows="4" spellcheck="false" autocapitalize="off"></textarea></label>
-<p class="muted">Their addresses stay here. The file names them only as they sign.</p>
-<label>Your email (optional), to hear of answers<input type="email" name="sender_email"></label>
-<div class="row actions"><button>Continue</button></div></form>"#
+        r#"<p class="lede">“{}”</p><p class="muted">{}</p>
+<form method="post" enctype="multipart/form-data" class="card form">
+<label>Photo (JPG or PNG, up to 20 MB)<input type="file" name="file" accept="image/jpeg,image/png" required></label>{fields}
+<fieldset data-people="{MAX_RECEIVERS}"><legend>{who}</legend>
+<p class="muted small">Each gets an email with a link of their own. Their addresses stay here: the photo names them only as they sign.</p>
+<div class="person"><input type="email" name="email" placeholder="name@example.com" aria-label="Email address" autocomplete="off"{required}><button type="button" class="secondary" data-remove aria-label="Remove this person" title="Remove" hidden>×</button></div>
+<button type="button" class="secondary" data-add>+ Add another person</button></fieldset>
+<label>Your email (optional), to hear of answers<input type="email" name="sender_email" autocomplete="email"></label>
+<div class="row"><a href="/">Back</a><button>Continue</button></div></form>"#,
+        esc(&c.statement),
+        about(&id)
     );
-    Ok(page("New request", Some(&sender), &body))
+    Ok(page(&c.title, Some(&sender), &body))
 }
 
 fn option_label(option: &str) -> &str {
@@ -279,48 +309,50 @@ fn option_label(option: &str) -> &str {
     }
 }
 
-async fn create(Shown(app): Shown<Shared>, headers: HeaderMap, mut form: Multipart) -> Result<Redirect, Oops> {
+async fn create(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>, mut form: Multipart) -> Result<Redirect, Oops> {
     let sender = signed_in(&app, &headers)?;
+    let contract = contract(&app, &id)?;
     let unreadable = |_| Oops(StatusCode::BAD_REQUEST, "The upload is not complete, or over 20 MB.".into());
-    let (mut file, mut fields) = (None, Map::new());
+    let (mut file, mut fields, mut emails) = (None, Map::new(), Vec::new());
     while let Some(field) = form.next_field().await.map_err(unreadable)? {
         let name = field.name().unwrap_or_default().to_string();
         if name == "file" {
             let file_name = field.file_name().unwrap_or_default().to_string();
             file = Some((clean_name(&file_name), field.bytes().await.map_err(unreadable)?.to_vec()));
+        } else if name == "email" {
+            // One for each person; an empty box is nobody
+            let email = field.text().await.map_err(unreadable)?.trim().to_string();
+            if !email.is_empty() {
+                emails.push(email);
+            }
         } else {
             fields.insert(name, json!(field.text().await.map_err(unreadable)?));
         }
     }
     let text = |name: &str| fields.get(name).and_then(Value::as_str).unwrap_or_default().trim().to_string();
     let (file_name, bytes) = file.filter(|(_, b)| !b.is_empty()).ok_or_else(|| Oops(StatusCode::BAD_REQUEST, "Choose a photo.".into()))?;
-    let contract = text("contract");
-    if !CONTRACTS.contains(&contract.as_str()) {
-        return Err(Oops(StatusCode::BAD_REQUEST, "Choose what to consent to.".into()));
-    }
-    let contract = Contract::load(&app.config.root, &contract)?;
-    let terms = contract.terms.iter().map(|t| (t.name.clone(), json!(text(&format!("{}.{}", contract.id, t.name))))).collect();
-    let emails: Vec<String> = text("receivers").split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|e| !e.is_empty()).map(str::to_string).collect();
+    let terms = contract.terms.iter().map(|t| (t.name.clone(), json!(text(&t.name)))).collect();
     let sender_email = Some(text("sender_email")).filter(|e| !e.is_empty());
     if let Some(email) = &sender_email {
         check_email(email)?;
     }
-    let (bytes, asset_hash) = tokio::task::spawn_blocking(move || {
-        let not_jpeg = || anyhow::anyhow!("this is not a JPEG photo");
-        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
+    let (bytes, format, asset_hash) = tokio::task::spawn_blocking(move || {
+        let not_photo = || anyhow::anyhow!("this is not a JPG or PNG photo");
+        let format = Format::of(&bytes).ok_or_else(not_photo)?;
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format.image());
         // A small file can say that it is a huge picture
         reader.limits(image::Limits::default());
-        reader.decode().map_err(|_| not_jpeg())?;
-        let hash = hard_binding_sha256(&bytes, "jpg")?;
-        anyhow::Ok((bytes, hash))
+        reader.decode().map_err(|_| not_photo())?;
+        let hash = hard_binding_sha256(&bytes, format.extension())?;
+        anyhow::Ok((bytes, format, hash))
     })
     .await
     .map_err(anyhow::Error::from)??;
-    let media = Media::new(New { sender, sender_email, contract, terms, file_name, asset_hash, emails }, &app.config.records_url, &now())?;
+    let media = Media::new(New { sender, sender_email, contract, terms, file_name: format.named(&file_name), format, asset_hash, emails }, &app.config.records_url, &now())?;
     if !app.store.count("requests", &media.sender.did, &media.created_at[..10], REQUESTS_A_DAY).await? {
         return Err(Oops(StatusCode::TOO_MANY_REQUESTS, "You have made as many requests as one day allows. Try again tomorrow.".into()));
     }
-    app.blobs.put(&flows::original(&media.id), bytes).await?;
+    app.blobs.put(&flows::original(&media), bytes).await?;
     app.store.insert(&media).await?;
     Ok(Redirect::to(&format!("/requests/{}", media.id)))
 }
@@ -329,14 +361,14 @@ async fn create(Shown(app): Shown<Shared>, headers: HeaderMap, mut form: Multipa
 fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = base.chars().filter(|c| !c.is_control() && !"\"<>:|?*".contains(*c)).take(100).collect();
-    if clean.trim().is_empty() { "photo.jpg".into() } else { clean.trim().into() }
+    if clean.trim().is_empty() { "photo".into() } else { clean.trim().into() }
 }
 
 async fn request(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Page {
     let m = own(&app, &headers, &id).await?;
     let finished = m.finished_at.is_some();
     let mut body = format!(
-        r#"<div class="asset large"><img src="/requests/{id}/media" alt="The photo"></div><p>“{}”</p>{}"#,
+        r#"<div class="asset"><img src="/requests/{id}/media" alt="The photo"></div><p>“{}”</p>{}"#,
         esc(&m.contract.statement),
         terms(&m)
     );
@@ -416,8 +448,8 @@ fn receiver_card(m: &Media, r: &Receiver) -> String {
     out + "</article>"
 }
 
-fn jpeg(bytes: Vec<u8>, download: Option<&str>) -> Response {
-    let mut response = ([(header::CONTENT_TYPE, "image/jpeg")], Body::from(bytes)).into_response();
+fn photo(bytes: Vec<u8>, format: Format, download: Option<&str>) -> Response {
+    let mut response = ([(header::CONTENT_TYPE, format.mime())], Body::from(bytes)).into_response();
     if let Some(name) = download {
         let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " .-_()".contains(c) { c } else { '_' }).collect();
         if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{ascii}\"")) {
@@ -429,13 +461,13 @@ fn jpeg(bytes: Vec<u8>, download: Option<&str>) -> Response {
 
 async fn request_media(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, Oops> {
     let m = own(&app, &headers, &id).await?;
-    Ok(jpeg(app.blobs.get(&flows::original(&m.id)).await?, None))
+    Ok(photo(app.blobs.get(&flows::original(&m)).await?, m.format, None))
 }
 
 async fn signed_file(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Response, Oops> {
     let m = own(&app, &headers, &id).await?;
     let place = m.signed_file.as_ref().ok_or_else(Oops::missing)?;
-    Ok(jpeg(app.blobs.get(place).await?, Some(&format!("signed-{}", m.file_name))))
+    Ok(photo(app.blobs.get(place).await?, m.format, Some(&format!("signed-{}", m.file_name))))
 }
 
 async fn send(Shown(app): Shown<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Offered {
@@ -498,7 +530,7 @@ async fn asked(app: &Shared, token: &str) -> Result<(Media, Receiver), Oops> {
 async fn consent_page(Shown(app): Shown<Shared>, Path(token): Path<String>) -> Page {
     let (m, r) = asked(&app, &token).await?;
     let t = esc(&token);
-    let mut body = format!(r#"<div class="asset large"><img src="/c/{t}/media" alt="The photo you are asked about"></div>"#);
+    let mut body = format!(r#"<div class="asset"><img src="/c/{t}/media" alt="The photo you are asked about"></div>"#);
     let statement = format!("<h2>“{}”</h2>{}", esc(&m.contract.statement), terms(&m));
     let finished = m.finished_at.is_some();
     let title = match r.consent.state {
@@ -566,7 +598,7 @@ async fn consent_page(Shown(app): Shown<Shared>, Path(token): Path<String>) -> P
 
 async fn consent_media(Shown(app): Shown<Shared>, Path(token): Path<String>) -> Result<Response, Oops> {
     let (m, _) = asked(&app, &token).await?;
-    Ok(jpeg(app.blobs.get(&flows::original(&m.id)).await?, None))
+    Ok(photo(app.blobs.get(&flows::original(&m)).await?, m.format, None))
 }
 
 async fn consent(Shown(app): Shown<Shared>, Path(token): Path<String>) -> Offered {
