@@ -101,7 +101,7 @@ where
             Ok(Ok(conversation)) => {
                 let going = Going { app: app.clone(), id: id.clone() };
                 going.now("Your wallet has the request. Answer it there.");
-                let (conversation, result) = run(conversation, going).await;
+                let (mut conversation, result) = run(conversation, going).await;
                 if let Err(error) = &result {
                     conversation.fail(error).await;
                 }

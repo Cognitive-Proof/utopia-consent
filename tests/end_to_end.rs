@@ -28,7 +28,6 @@ use tokio::{
 const PHOTO: &[u8] = include_bytes!("files/photo.jpg");
 const MDL: &str = "org.iso.18013.5.1.mDL";
 const NS: &str = "org.iso.18013.5.1";
-const RECORDS: &str = "https://registry.example";
 
 /// Has the contracts, schemas and contexts.
 fn consent_a_tron() -> PathBuf {
@@ -198,11 +197,12 @@ impl World {
         let (listener, url) = listener().await;
         // The registry's own did:web is on this machine too
         let registry = url.trim_start_matches("http://");
-        let hosts = Hosts::parse(&format!("citizens.utopia-world.dev={card_url},{registry}={url}")).unwrap();
+        let ca_host = ca.trim_start_matches("http://");
+        let hosts = Hosts::parse(&format!("citizens.utopia-world.dev={card_url},{registry}={url},{ca_host}={ca}")).unwrap();
         let config = Config {
             root: root.path().into(),
             url: url.clone(),
-            records_url: RECORDS.into(),
+            records_url: url.replacen("http://", "https://", 1),
             card_issuers: vec!["did:web:citizens.utopia-world.dev".into()],
             card_type: "https://citizens.utopia-world.dev/credentials/CitizenCard/v1".into(),
             mdoc: Some(MdocConfig { doc_type: MDL.into(), namespace: NS.into(), issuers: vec![Certificate::parse(&mdoc_file("ca.pem")).unwrap()] }),
@@ -239,7 +239,9 @@ impl World {
     }
 
     async fn enroll(&self, agent: &Agent, email: &str) {
-        let invitation = self.post(format!("{}/api/invitations", self.ca), json!({})).await["url"].as_str().unwrap().to_string();
+        // The subscriber agreement that the person accepts on the CA's site
+        let info: Value = self.http.get(format!("{}/api/ca", self.ca)).send().await.unwrap().json().await.unwrap();
+        let invitation = self.post(format!("{}/api/invitations", self.ca), json!({ "agreement": info["agreement"]["sha256"] })).await["url"].as_str().unwrap().to_string();
         let id = agent.enroll_certificate(&invitation, email, None).await.unwrap().id;
         let state = |wanted| async move || (agent.enrollment(&id_of(agent)).unwrap().state == wanted).then_some(());
         fn id_of(agent: &Agent) -> String {
@@ -254,12 +256,12 @@ impl World {
             })
         })
         .await;
-        agent.submit_enrollment_code(&id, &code).await.unwrap();
+        agent.submit_enrollment_code(&id, &code, true).await.unwrap();
         wait("a certificate", state(EnrollmentState::Issued)).await;
     }
 
     /// A wallet with Ada Štarling's citizen card, and nothing else.
-    async fn with_card(&self) -> (Agent, String) {
+    async fn with_card(&self) -> (Agent, String, Value) {
         let agent = self.wallet();
         agent.start_http_inbound("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let offer = self.post(format!("{}/offer", self.cards.ready["control"].as_str().unwrap()), json!({})).await;
@@ -267,7 +269,7 @@ impl World {
         let exchange = wait("a card", async || agent.credential_exchanges().first().cloned()).await;
         agent.accept_credential_offer(&exchange.id).await.unwrap();
         let card = wait("the card", async || agent.credentials().first().map(|c| c.id.clone())).await;
-        (agent, card)
+        (agent, card, offer["index"].clone())
     }
 
     /// A wallet with a driver's license of `given` Holder.
@@ -317,7 +319,7 @@ impl World {
     async fn record(&self, id: &str) -> BTreeMap<String, String> {
         let response = self.http.get(format!("{}/m/{id}", self.url)).header("accept", "application/json").send().await.unwrap();
         let record: Value = response.json().await.unwrap();
-        assert_eq!(record["id"], format!("{RECORDS}/m/{id}"));
+        assert_eq!(record["id"], format!("{}/m/{id}", self.url.replacen("http://", "https://", 1)));
         assert!(verify_proofs(&record).unwrap().iter().all(|p| p.valid) && record["proof"].is_array(), "signed by the registry");
         record["consents"].as_array().unwrap().iter().map(|c| (c["credential"].as_str().unwrap().into(), c["status"].as_str().unwrap().into())).collect()
     }
@@ -442,7 +444,7 @@ fn names(report: &Report) -> Vec<String> {
 #[tokio::test]
 async fn people_in_a_photo_consent_each_in_their_own_way() {
     let Some(world) = World::new().await else { return };
-    let (sam, dana, (ada, card), max) = tokio::join!(world.certified("sam@example.com"), world.certified("dana@example.com"), world.with_card(), world.with_mdoc("Max"));
+    let (sam, dana, (ada, card, _), max) = tokio::join!(world.certified("sam@example.com"), world.certified("dana@example.com"), world.with_card(), world.with_mdoc("Max"));
     let sender = world.sign_in(&sam).await;
 
     assert!(sender.create(&[("contract", "be-in-media")]).await.unwrap_err().contains("at least one person"));
@@ -485,7 +487,7 @@ async fn people_in_a_photo_consent_each_in_their_own_way() {
     assert!(names.contains(&"Ada Štarling".to_string()) && names.contains(&"Consent Registry".to_string()), "{names:?}");
     // The one with a mobile document isn't in it, nor are addresses that nobody signed with
     let store = report.manifest_store.to_string();
-    assert!(store.contains(&format!("{RECORDS}/m/{id}")));
+    assert!(store.contains(&format!("{}/m/{id}", world.url.replacen("http://", "https://", 1))));
     assert!(["Max", "Holder", "ada@example.com", "max@example.com", "no@example.com"].iter().all(|private| !store.contains(private)));
 
     let record = world.record(&id).await;
@@ -556,7 +558,14 @@ async fn a_request_is_its_senders_and_a_link_is_its_receivers() {
     // Someone added later is asked by one more signature
     sender.submit(&format!("{request}/receivers"), &[("email", "late@example.com")]).await;
     sender.sign(&format!("{request}/send"), &sam, None).await.unwrap();
-    assert!(anyone.page(&world.link("late@example.com").await).await.contains("https://shop.example"));
+    let late = world.link("late@example.com").await;
+    assert!(anyone.page(&late).await.contains("https://shop.example"));
+
+    // A card that was revoked is of no use, though the wallet still has it
+    let (ada, card, index) = world.with_card().await;
+    world.post(format!("{}/revoke", world.cards.ready["control"].as_str().unwrap()), json!({ "index": index })).await;
+    let refused = anyone.sign(&format!("{late}/sign"), &ada, Some(&card)).await.unwrap_err();
+    assert!(refused.contains("revoked"), "{refused}");
 
     // Withdrawn before the file is finished: it doesn't go in
     anyone.sign(&format!("{link}/withdraw"), &dana, None).await.unwrap();

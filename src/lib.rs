@@ -15,6 +15,7 @@ mod pages;
 mod proof;
 mod signing;
 mod signoff;
+mod standing;
 
 use std::{
     collections::HashMap,
@@ -25,8 +26,10 @@ use std::{
 
 use anyhow::{anyhow, Context as _, Result};
 use axum::Router;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cawg_consent_test::{identity::CardIssuer, load_ed25519_pem, pki};
 use demo_common::{mongodb::Database, Blobs};
+use ed25519_dalek::VerifyingKey;
 use owt_agent::{Agent, AgentConfig, Hosts, PeerMethod};
 use serde_json::{json, Value};
 
@@ -157,22 +160,54 @@ impl App {
     }
 }
 
-/// `did:web` for our host, with the key we sign with.
-fn did_document(url: &str, key: &ed25519_dalek::SigningKey) -> Value {
+/// `did:web` for our host with our keys, and the id in it of the key we sign with. `published` is a JWKS of every key we
+/// have had and the next one, whose `kid`s are the ids' fragments: requests signed with an old key still verify.
+fn did_document(url: &str, key: &ed25519_dalek::SigningKey, published: Option<&str>) -> Result<(Value, String)> {
     let host = url.split_once("://").map_or(url, |(_, host)| host).replace(':', "%3A");
-    let (did, did_key) = (format!("did:web:{host}"), cawg_consent_test::did_key(&key.verifying_key()));
-    let method = format!("{did}#key-1");
-    json!({
+    let (did, own) = (format!("did:web:{host}"), key.verifying_key());
+    let keys = match published {
+        Some(jwks) => published_keys(jwks).context("PUBLISHED_KEYS")?,
+        None => vec![("key-1".to_string(), own)],
+    };
+    let (kid, _) = keys.iter().find(|(_, key)| *key == own).context("the registry's key is not in PUBLISHED_KEYS")?;
+    let multibase = |key: &VerifyingKey| cawg_consent_test::did_key(key).trim_start_matches("did:key:").to_string();
+    let methods: Vec<Value> = keys
+        .iter()
+        .map(|(kid, key)| json!({ "id": format!("{did}#{kid}"), "type": "Multikey", "controller": did, "publicKeyMultibase": multibase(key) }))
+        .collect();
+    let ids: Vec<&Value> = methods.iter().map(|m| &m["id"]).collect();
+    let document = json!({
         "@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/multikey/v1"],
         "id": did,
-        "alsoKnownAs": [did_key],
-        "verificationMethod": [{ "id": method, "type": "Multikey", "controller": did, "publicKeyMultibase": did_key.trim_start_matches("did:key:") }],
-        "assertionMethod": [method],
-    })
+        "alsoKnownAs": [cawg_consent_test::did_key(&own)],
+        "verificationMethod": methods,
+        "assertionMethod": ids,
+    });
+    Ok((document, format!("{did}#{kid}")))
+}
+
+/// The `kid`s and Ed25519 keys of a JWKS.
+fn published_keys(jwks: &str) -> Result<Vec<(String, VerifyingKey)>> {
+    let jwks: Value = serde_json::from_str(jwks)?;
+    let mut keys: Vec<(String, VerifyingKey)> = Vec::new();
+    for jwk in jwks["keys"].as_array().context("no keys")? {
+        let kid = jwk["kid"].as_str().filter(|k| !k.is_empty()).context("a key without a kid")?;
+        if jwk["crv"] != "Ed25519" || keys.iter().any(|(other, _)| other == kid) {
+            return Err(anyhow!("{kid} must be an Ed25519 key, and there only once"));
+        }
+        let x = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap_or_default())?;
+        keys.push((kid.into(), VerifyingKey::try_from(x.as_slice())?));
+    }
+    Ok(keys)
 }
 
 /// The whole site.
 pub fn app(config: Config, db: &Database) -> Result<Router> {
+    // Consents name people by their page here, and wallets sign only for a page on the host that we prove to be
+    let host = |url: &str| url.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or_default().to_ascii_lowercase());
+    if host(&config.records_url) != host(&config.url) {
+        return Err(anyhow!("CONSENT_REGISTRY_RECORDS_URL must be on the host of CONSENT_REGISTRY_URL: wallets refuse consents that name another"));
+    }
     let agent = Agent::new(AgentConfig {
         invitation_base_url: format!("{}/invitation", config.url),
         hosts: config.hosts.clone(),
@@ -186,13 +221,11 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
     }
     // The certificate comes after the key: a CA finds the key in our DID document
     let own_key = pki(&config.root, "consent-registry.key").ok().map(|key| load_ed25519_pem(&key).context("consent-registry.key")).transpose()?;
-    let did_document = own_key.as_ref().map(|key| did_document(&config.url, key));
-    let own_did = own_key.zip(did_document.as_ref()).map(|(key, document)| signoff::OwnDid {
-        did: document["id"].as_str().unwrap_or_default().into(),
-        kid: document["assertionMethod"][0].as_str().unwrap_or_default().into(),
-        key,
-    });
-    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, NAME, own_did)?;
+    let published = std::env::var("PUBLISHED_KEYS").ok().filter(|v| !v.is_empty());
+    let own = own_key.map(|key| did_document(&config.url, &key, published.as_deref()).map(|(document, kid)| (document, kid, key))).transpose()?;
+    let did_document = own.as_ref().map(|(document, ..)| document.clone());
+    let own_did = own.map(|(document, kid, key)| signoff::OwnDid { did: document["id"].as_str().unwrap_or_default().into(), kid, key });
+    let requester = signoff::Requester::new(agent.clone(), pki(&config.root, "cawg-root.pem")?, own_did)?;
     // Only mobile documents and signed records need these, so the rest works without
     let own = match (pki(&config.root, "consent-registry.key"), pki(&config.root, "consent-registry.chain.pem")) {
         (Ok(key), Ok(chain_pem)) => Some(Own { key: load_ed25519_pem(&key).context("consent-registry.key")?, chain_pem }),
@@ -225,4 +258,31 @@ pub fn app(config: Config, db: &Database) -> Result<Router> {
         router = router.nest("/openid4vp", openid);
     }
     Ok(router)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn the_did_document_has_every_published_key() {
+        let [old, own, next] = [1, 2, 3].map(|n| SigningKey::from_bytes(&[n; 32]));
+        let jwk = |kid: &str, key: &SigningKey| json!({ "kid": kid, "kty": "OKP", "crv": "Ed25519", "x": URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()) });
+        let url = "https://consent.utopia-world.dev";
+        let id = |n: u8| format!("did:web:consent.utopia-world.dev#key-{n}");
+
+        let (before, kid) = did_document(url, &old, None).unwrap();
+        assert_eq!((kid, &before["assertionMethod"]), (id(1), &json!([id(1)])));
+
+        let jwks = json!({ "keys": [jwk("key-1", &old), jwk("key-2", &own), jwk("key-3", &next)] }).to_string();
+        let (after, kid) = did_document(url, &own, Some(&jwks)).unwrap();
+        assert_eq!((kid, &after["assertionMethod"]), (id(2), &json!([id(1), id(2), id(3)])));
+        assert_eq!(after["verificationMethod"][0], before["verificationMethod"][0]);
+
+        // Never sign with a key that nobody can find, nor list two under one name
+        assert!(did_document(url, &SigningKey::from_bytes(&[4; 32]), Some(&jwks)).is_err());
+        let twice = json!({ "keys": [jwk("key-1", &old), jwk("key-1", &own)] }).to_string();
+        assert!(did_document(url, &own, Some(&twice)).is_err());
+    }
 }

@@ -17,7 +17,7 @@ use crate::{
     mdoc,
     model::{hash, random_id, Given, Media, Sender, Signed, State, With},
     signing::{self, registry_assertion, REGISTRY_LABEL},
-    signoff::{Answer, Ask, Asset, Conversation},
+    signoff::{Answer, Ask, Asset, Conversation, Finished},
     Shared,
 };
 
@@ -28,8 +28,21 @@ pub fn original(id: &str) -> String {
 /// The file as a wallet shows it.
 async fn asset(app: &Shared, media: &Media) -> Result<Asset> {
     let bytes = app.blobs.get(&original(&media.id)).await?;
-    let thumbnail = tokio::task::spawn_blocking(move || thumbnail(&bytes)).await?;
-    Ok(Asset { title: media.file_name.clone(), sha256: media.asset_hash.clone(), thumbnail })
+    let (thumbnail, sha256) = tokio::task::spawn_blocking(move || (thumbnail(&bytes), sha256(&bytes))).await?;
+    let thumbnail = thumbnail.ok_or_else(|| anyhow!("the photo can't be shown in a wallet"))?;
+    Ok(Asset { sha256, binding: binding(media), thumbnail })
+}
+
+/// Of a whole file, as the protocol writes it.
+fn sha256(file: &[u8]) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(file))
+}
+
+/// What consents name the file by.
+fn binding(media: &Media) -> Value {
+    json!({ "bindingType": "c2pa.hash.data", "alg": "sha256", "hash": media.asset_hash })
 }
 
 /// A JPEG of at most 320 pixels and 256 KB.
@@ -71,7 +84,7 @@ pub async fn send(app: &Shared, media: &Media) -> Result<Value> {
     }
     let ask = Ask {
         mode: "cosign",
-        purpose: format!("Ask for consent: “{}”", media.contract.statement),
+        purpose: format!("Ask for consent about {}: “{}”", media.file_name, media.contract.statement),
         signer_key: Some(media.sender.did.clone()),
         asset: Some(asset(app, media).await?),
         credentials: drafts,
@@ -187,7 +200,7 @@ pub async fn consent(app: &Shared, media: &Media, receiver: &str, next: String) 
     let asked = open(media, receiver)?.clone();
     let ask = Ask {
         mode: "cosign",
-        purpose: format!("{} asks: “{}”", media.sender.name, media.contract.statement),
+        purpose: format!("{} asks about {}: “{}”", media.sender.name, media.file_name, media.contract.statement),
         cards: app.card_issuers().await,
         card_type: app.config.card_type.clone(),
         asset: Some(asset(app, media).await?),
@@ -259,7 +272,7 @@ pub async fn finish(app: &Shared, media: &Media) -> Result<Value> {
     let count = consents.len();
     let ask = Ask {
         mode: "direct",
-        purpose: format!("Sign the file with {count} consent{} in it, and a link to their record", if count == 1 { "" } else { "s" }),
+        purpose: format!("Sign {} with {count} consent{} in it, and a link to their record", media.file_name, if count == 1 { "" } else { "s" }),
         signer_key: Some(media.sender.did.clone()),
         asset: Some(asset(app, media).await?),
         assertions: vec![
@@ -278,9 +291,9 @@ pub async fn finish(app: &Shared, media: &Media) -> Result<Value> {
         let wallet = Arc::new(tokio::sync::Mutex::new(wallet));
         let result = make(&shared, &id, consents, record_url, answer, wallet.clone()).await;
         // Nobody else has it any more: the closure that signed is gone with its thread
-        let wallet = Arc::try_unwrap(wallet).ok().expect("one owner").into_inner();
-        if let Ok(identity) = &result {
-            if let Err(error) = wallet.ack(Some(identity)).await {
+        let mut wallet = Arc::try_unwrap(wallet).ok().expect("one owner").into_inner();
+        if let Ok(file) = &result {
+            if let Err(error) = wallet.ack(Some(file)).await {
                 tracing::info!("the wallet didn't hear that the file is finished: {error:#}");
             }
         }
@@ -289,12 +302,12 @@ pub async fn finish(app: &Shared, media: &Media) -> Result<Value> {
     .await
 }
 
-/// Returns the file's identity assertion.
-async fn make(app: &Shared, id: &str, consents: Vec<Value>, record_url: String, answer: Answer, wallet: Arc<tokio::sync::Mutex<Conversation>>) -> Result<Vec<u8>> {
+/// Returns what the wallet is told of the file.
+async fn make(app: &Shared, id: &str, consents: Vec<Value>, record_url: String, answer: Answer, wallet: Arc<tokio::sync::Mutex<Conversation>>) -> Result<Finished> {
     let upload = app.blobs.get(&original(id)).await?;
     let inputs = Inputs { card_issuers: app.card_issuers().await, ..Default::default() };
     let (root, handle, in_file) = (app.config.root.clone(), tokio::runtime::Handle::current(), consents.clone());
-    let (file, identity) = tokio::task::spawn_blocking(move || {
+    let (file, finished) = tokio::task::spawn_blocking(move || {
         let Answer { did, chain, .. } = answer;
         let sign = Box::new(move |bytes: &[u8], checked: &[(String, Vec<u8>)]| handle.block_on(async { wallet.lock().await.sign(bytes, checked, &did).await }));
         let file = signing::finish(&root, &upload, &consents, &record_url, chain, sign)?;
@@ -305,8 +318,9 @@ async fn make(app: &Shared, id: &str, consents: Vec<Value>, record_url: String, 
             let failed: Vec<String> = report.c2pa_failures.iter().map(|f| f.code.clone()).chain(failed).collect();
             bail!("the finished file does not verify: {}", failed.join("; "));
         }
-        let identity = signing::identity_assertion(&root, &file)?;
-        anyhow::Ok((file, identity))
+        let (manifest_label, identity) = signing::identity_assertion(&root, &file)?;
+        let finished = Finished { identity, manifest_label, sha256: sha256(&file) };
+        anyhow::Ok((file, finished))
     })
     .await??;
     // Named anew each time: another try must not replace a file that is finished
@@ -329,7 +343,7 @@ async fn make(app: &Shared, id: &str, consents: Vec<Value>, record_url: String, 
         })
         .await?;
     tell_sender(app, &media, "Your file is finished", "All consents you confirmed are in it. Download it at the link below.").await;
-    Ok(identity)
+    Ok(finished)
 }
 
 /// Whose consent to withdraw.
@@ -431,7 +445,7 @@ pub fn record(app: &Shared, media: &Media) -> Result<Value> {
         "type": "ConsentRecord",
         "statement": media.contract.statement,
         "contract": format!("urn:consent-o-tron:contract:{}:{}", media.contract.id, media.contract.version),
-        "assetBinding": { "bindingType": "c2pa.hash.data", "alg": "sha256", "hash": media.asset_hash },
+        "assetBinding": binding(media),
         "finishedAt": media.finished_at,
         "consents": consents,
         "asOf": now(),

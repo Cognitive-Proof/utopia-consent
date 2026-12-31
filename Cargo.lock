@@ -4029,6 +4029,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",
+ "icu_normalizer",
  "keyring",
  "owt-agent",
  "owt-didcomm",
@@ -6923,9 +6924,11 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2 0.10.9",
  "tempfile",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x509-parser 0.17.0",
 ]
 
 [[package]]
