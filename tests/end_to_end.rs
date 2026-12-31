@@ -239,7 +239,9 @@ impl World {
     }
 
     async fn enroll(&self, agent: &Agent, email: &str) {
-        let invitation = self.post(format!("{}/api/invitations", self.ca), json!({})).await["url"].as_str().unwrap().to_string();
+        // The subscriber agreement that the person accepts on the CA's site
+        let info: Value = self.http.get(format!("{}/api/ca", self.ca)).send().await.unwrap().json().await.unwrap();
+        let invitation = self.post(format!("{}/api/invitations", self.ca), json!({ "agreement": info["agreement"]["sha256"] })).await["url"].as_str().unwrap().to_string();
         let id = agent.enroll_certificate(&invitation, email, None).await.unwrap().id;
         let state = |wanted| async move || (agent.enrollment(&id_of(agent)).unwrap().state == wanted).then_some(());
         fn id_of(agent: &Agent) -> String {
